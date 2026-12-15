@@ -121,6 +121,9 @@ fn current_projects(s: &App, draft_project_id: Option<&str>) -> Vec<ProjectOptio
 #[cold]
 #[inline(never)]
 fn format_wire_error(err: &WireError) -> String {
+    if err.is_storage_full() {
+        return t!("rune.error.storageFull").to_owned();
+    }
     match &err.kind {
         WireKind::Status { message: Some(m), .. } if !m.is_empty() => m.clone(),
         _ => err.to_string(),

@@ -9,6 +9,15 @@ use std::time::Duration;
 /// cannot wedge reconnects indefinitely.
 pub const MAX_RETRY_AFTER_SECS: u64 = 300;
 
+/// The server's explanation when storage is full (`StorageFailure.message` in `packages/core`,
+/// returned in an `UnknownError` or storage-related error body).
+pub const STORAGE_FULL_MESSAGE: &str = "Storage is full";
+
+/// Whether `message` is the server's storage-full explanation.
+pub fn is_storage_full_message(message: &str) -> bool {
+    message.trim() == STORAGE_FULL_MESSAGE
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireError {
     pub method: &'static str,
@@ -70,6 +79,14 @@ impl WireError {
             WireKind::Status { message: Some(m), .. } if !m.trim().is_empty() => Some(m.trim()),
             _ => None,
         }
+    }
+
+    /// Whether the server failed the call because its storage is full.
+    pub fn is_storage_full(&self) -> bool {
+        matches!(
+            &self.kind,
+            WireKind::Status { message: Some(m), .. } if is_storage_full_message(m)
+        )
     }
 
     /// Structured `SkillLoadError` returned when preparing a prompt or loading a skill fails

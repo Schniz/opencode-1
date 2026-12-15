@@ -536,6 +536,9 @@ fn fail_later(s: &App, session: String, attempt: Attempt) {
 /// The server's own words when it gave them, else what the client knows. A request that ran out
 /// of time may still finish on the server.
 fn failure(e: WireError) -> card::Failure {
+    if e.is_storage_full() {
+        return card::Failure::Said(t!("rune.error.storageFull").to_owned());
+    }
     match e.kind {
         WireKind::TimedOut => card::Failure::NoReply,
         WireKind::Status { message: Some(m), .. } | WireKind::Other(m) => card::Failure::Said(m),

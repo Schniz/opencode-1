@@ -64,6 +64,9 @@ impl UserError {
                 Some(m) => (format!("{server} couldn't load a skill. It says:"), Some(m), None),
                 None => (format!("{server} couldn't load a skill."), None, None),
             },
+            WireKind::Status { .. } if e.is_storage_full() => {
+                (opencode_i18n::t!("rune.error.storageFull").to_owned(), None, None)
+            }
             WireKind::Status { status, message, .. } if *status >= 500 => match theirs(message) {
                 Some(m) => (format!("{server} hit an error. It says:"), Some(m), Some(RETRY_LOGS)),
                 None => (format!("{server} hit an error (HTTP {status})."), None, Some(RETRY_LOGS)),

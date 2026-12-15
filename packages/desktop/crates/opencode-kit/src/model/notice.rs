@@ -24,6 +24,11 @@ pub struct StepError {
 }
 
 impl StepError {
+    /// Whether the server failed the step because its storage is full.
+    pub fn is_storage_full(&self) -> bool {
+        crate::wire_error::is_storage_full_message(&self.message)
+    }
+
     pub fn parse(v: &Value) -> Option<StepError> {
         let message = v["message"].as_str()?;
         Some(StepError {

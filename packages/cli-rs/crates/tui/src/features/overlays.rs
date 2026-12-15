@@ -163,6 +163,10 @@ fn transient(error: &opencode_api::error::Error) -> bool {
         opencode_api::error::Error::UnexpectedStatus { status } | opencode_api::error::Error::Status { status, .. } => {
             *status >= 500
         }
+        // A 5xx server defect arrives as its `UnknownError` body, not a raw status.
+        opencode_api::error::Error::Declared(declared) => {
+            declared.tag.as_deref() == Some("UnknownError") && declared.status >= 500
+        }
         _ => false,
     }
 }

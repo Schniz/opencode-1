@@ -338,6 +338,15 @@ fn encode_error(error: serde_json::Error) -> Error {
 async fn response_error(response: Response, declared: &[u16]) -> Error {
     let status = response.status;
     if !declared.contains(&status) {
+        if status >= 500
+            && (is_content_type(&response, "application/json")
+                || response.header("content-type").is_some_and(|value| value.contains("+json")))
+            && let Ok(bytes) = response.bytes().await
+            && let Ok(body) = from_slice::<Value>(&bytes)
+            && is_unknown_error_body(&body)
+        {
+            return Error::Declared(Box::new(DeclaredError::new(status, body)));
+        }
         return Error::UnexpectedStatus { status };
     }
     let body = match json_body(response).await {
@@ -348,6 +357,13 @@ async fn response_error(response: Response, declared: &[u16]) -> Error {
         Ok(body) => Error::Declared(Box::new(DeclaredError::new(status, body))),
         Err(error) => Error::MalformedResponse(error.to_string()),
     }
+}
+
+fn is_unknown_error_body(body: &Value) -> bool {
+    let Some(object) = body.as_object() else { return false };
+    object.get("_tag").and_then(Value::as_str) == Some("UnknownError")
+        && object.get("message").is_some_and(Value::is_string)
+        && object.get("ref").is_none_or(|value| value.is_null() || value.is_string())
 }
 
 async fn status_error(response: Response) -> Error {

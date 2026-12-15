@@ -65,6 +65,21 @@ test("retries transient failures while the server boots", async () => {
   }
 })
 
+test("retries 5xx UnknownError responses while the server boots", async () => {
+  const setup = await mount([
+    () => json({ _tag: "UnknownError", message: "Storage is full" }, { status: 500 }),
+    () => json({ status: "completed" }),
+  ])
+  try {
+    await until(() => setup.polls.count === 2)
+    await Bun.sleep(50)
+    expect(setup.polls.count).toBe(2)
+    expect(setup.toast()).toBeNull()
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
 test("reports a migration error from the status", async () => {
   const setup = await mount([starting, () => json({ status: "error", error: "disk full" })])
   try {

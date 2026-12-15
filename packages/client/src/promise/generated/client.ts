@@ -481,9 +481,14 @@ export function make(options: ClientOptions) {
   const responseError = async (response: Response, descriptor: RequestDescriptor): Promise<never> => {
     if (descriptor.declaredStatuses.includes(response.status))
       throw declared((await json(response)) as DeclaredErrorBody)
-    try {
-      await response.body?.cancel()
-    } catch {}
+    if (response.status >= 500) {
+      const body = await optionalJson(response)
+      if (isUnknownErrorBody(body)) throw declared(body)
+    } else {
+      try {
+        await response.body?.cancel()
+      } catch {}
+    }
     throw new ClientError("UnexpectedStatus", { cause: { status: response.status }, detail: String(response.status) })
   }
 
@@ -3538,10 +3543,30 @@ async function json(response: Response): Promise<unknown> {
   }
 }
 
+async function optionalJson(response: Response): Promise<unknown> {
+  if (!isContentType(response, "application/json") && !response.headers.get("content-type")?.includes("+json")) {
+    try {
+      await response.body?.cancel()
+    } catch {}
+    return undefined
+  }
+  try {
+    const text = await response.text()
+    return text === "" ? undefined : JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 type DeclaredErrorBody = {
   readonly _tag?: string
   readonly message?: string
   readonly data?: { readonly message?: string }
+}
+type UnknownErrorBody = DeclaredErrorBody & {
+  readonly _tag: "UnknownError"
+  readonly message: string
+  readonly ref?: string
 }
 
 /** Throw declared error bodies as Errors. The body's fields stay on the error, so narrowing on `_tag` or `name` still works. */
@@ -3549,6 +3574,16 @@ function declared(body: DeclaredErrorBody) {
   const error = Object.assign(new Error(body.message ?? body.data?.message), body)
   if (body._tag) error.name = body._tag
   return error
+}
+
+function isUnknownErrorBody(body: unknown): body is UnknownErrorBody {
+  if (typeof body !== "object" || body === null) return false
+  const record = body as Record<string, unknown>
+  return (
+    record._tag === "UnknownError" &&
+    typeof record.message === "string" &&
+    (record.ref === undefined || typeof record.ref === "string")
+  )
 }
 
 function isContentType(response: Response, expected: string) {

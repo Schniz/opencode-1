@@ -320,9 +320,14 @@ impl App {
                 );
             }
             Some(err) => {
+                let message = if err.is_storage_full() {
+                    opencode_i18n::t!("rune.error.storageFull").to_owned()
+                } else {
+                    err.to_string()
+                };
                 if let Some(d) = self.kernel.slots.get_mut(&crate::question::QUESTION).secret.get_mut(form) {
                     d.busy = false;
-                    d.error = Some(err.to_string());
+                    d.error = Some(message);
                 } else {
                     crate::status_toast::failed_wire(self, opencode_i18n::t!("common.requestFailed"), &err);
                 }

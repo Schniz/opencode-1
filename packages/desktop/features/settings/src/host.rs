@@ -442,7 +442,12 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         harness_log::open_url(tx, url);
     }
     fn toast_failed_wire(&mut self, title: String, err: &WireError) {
-        self.toast_fail(title, err.to_string());
+        let description = if err.is_storage_full() {
+            opencode_i18n::t!("rune.error.storageFull").to_owned()
+        } else {
+            err.to_string()
+        };
+        self.toast_fail(title, description);
     }
     /// Schedules an off-thread server request whose [`crate::jobs::SettingsReply`] comes back
     /// through [`crate::jobs::apply_reply`].

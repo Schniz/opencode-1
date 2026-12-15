@@ -46,15 +46,20 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             }
             let title = host.tab_title(sid)?;
             let detail = if prefs.previews {
-                data["error"]["message"]
+                let raw = data["error"]["message"]
                     .as_str()
                     .or_else(|| data["error"].as_str())
                     .filter(|s| !s.trim().is_empty())
-                    .and_then(preview::summarize_plain)
-                    .or_else(|| {
-                        host.session_error_text(sid)
-                            .and_then(|raw| preview::summarize_plain(&raw))
-                    })
+                    .map(str::to_owned)
+                    .or_else(|| host.session_error_text(sid));
+                raw.map(|raw| {
+                    if opencode_kit::wire_error::is_storage_full_message(&raw) {
+                        opencode_i18n::t!("rune.error.storageFull").to_owned()
+                    } else {
+                        preview::summarize_plain(&raw).unwrap_or_default()
+                    }
+                })
+                .filter(|s| !s.is_empty())
             } else {
                 None
             };

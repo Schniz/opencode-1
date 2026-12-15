@@ -466,12 +466,18 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         });
         return status_line::<S>(p, words, action.into_iter().collect());
     }
-    let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
+    let message = if a.failure().is_some_and(|f| f.is_storage_full()) {
+        opencode_i18n::t!("rune.error.storageFull").to_owned()
+    } else {
+        unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()))
+    };
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
 fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
-    let message = if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
+    let message = if opencode_kit::wire_error::is_storage_full_message(&r.message) {
+        opencode_i18n::t!("rune.error.storageFull").to_owned()
+    } else if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
         opencode_i18n::t!("ui.sessionTurn.retry.geminiHot").to_owned()
     } else {
         unwrap_error(&r.message)

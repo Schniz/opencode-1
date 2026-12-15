@@ -254,6 +254,9 @@ fn run(s: &mut App, effects: Vec<Effect>) {
 /// a delete, Desktop's `op.timed-out`) as one that took too long.
 fn failure(e: opencode_kit::wire_error::WireError) -> Reason {
     use opencode_kit::wire_error::WireKind;
+    if e.is_storage_full() {
+        return Reason::Failed(t!("rune.error.storageFull").to_owned());
+    }
     match e.kind {
         WireKind::TimedOut => Reason::TimedOut,
         // The server's own words when it gave them, else what the client knows.

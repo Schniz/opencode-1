@@ -16,6 +16,7 @@ pub const SESSION_REJECTED: &str = "the session rejected this message";
 pub const TOO_LARGE: &str = "message is too large";
 pub const SERVER_BUSY: &str = "server is busy";
 pub const SERVER_ERROR: &str = "server error";
+pub const STORAGE_FULL: &str = "storage is full";
 pub const REJECTED: &str = "OpenCode rejected this message";
 pub const NO_ANSWER_IN_TIME: &str = "server didn't answer in time";
 pub const UNREACHABLE: &str = "can't reach OpenCode";
@@ -36,6 +37,9 @@ pub fn words(error: &WireError) -> &'static str {
         WireKind::NotOpenCode { what, .. } if what.contains("text/html") => return WEB_PAGE,
         WireKind::NotOpenCode { .. } => return NOT_OPENCODE,
         _ => {}
+    }
+    if error.is_storage_full() {
+        return STORAGE_FULL;
     }
     if error.is_skill_load_error() {
         return SKILL_LOAD;
@@ -75,6 +79,7 @@ pub fn localize(why: &str) -> &str {
         TOO_LARGE => opencode_i18n::t!("rune.sendFailed.reason.tooLarge"),
         SERVER_BUSY => opencode_i18n::t!("rune.sendFailed.reason.serverBusy"),
         SERVER_ERROR => opencode_i18n::t!("rune.sendFailed.reason.serverError"),
+        STORAGE_FULL => opencode_i18n::t!("rune.sendFailed.reason.storageFull"),
         REJECTED => opencode_i18n::t!("rune.sendFailed.reason.rejected"),
         NO_ANSWER_IN_TIME => opencode_i18n::t!("rune.sendFailed.reason.noAnswerInTime"),
         UNREACHABLE => opencode_i18n::t!("rune.sendFailed.reason.unreachable"),

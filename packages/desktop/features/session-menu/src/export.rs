@@ -92,7 +92,10 @@ pub fn export_session_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
         let result = client.export_session(&job.1);
         deliver(Box::new(move |h, tx| match result {
             Ok((name, json)) if h.menus_mut().exports.step(&job, Event::Fetched) => save(h, tx, job, name, json),
-            Err(e) => failed(h, &job, e.to_string()),
+            Err(e) => {
+                let why = h.format_wire_error(t!("toast.session.export.failed.title"), &e);
+                failed(h, &job, why);
+            }
             _ => {}
         }));
     }) {

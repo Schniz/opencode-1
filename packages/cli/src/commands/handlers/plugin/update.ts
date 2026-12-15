@@ -1,5 +1,6 @@
 import { EOL } from "node:os"
 import { Cause, Effect, Exit, Option } from "effect"
+import { storageErrorMessage } from "@opencode/tui/util/storage-error"
 import { Npm } from "@opencode/util/npm"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -39,7 +40,7 @@ export default Runtime.handler(
         continue
       }
       process.stderr.write(
-        `Failed to update ${item.item.runtime} plugin "${item.item.name}": ${Cause.pretty(item.result.cause)}${EOL}`,
+        `Failed to update ${item.item.runtime} plugin "${item.item.name}": ${storageErrorMessage(item.result.cause) ?? Cause.pretty(item.result.cause)}${EOL}`,
       )
       process.exitCode = 1
     }

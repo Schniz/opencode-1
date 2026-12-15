@@ -7,6 +7,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
 import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
 import { Bus } from "./bus.js"
+import { StorageFailure } from "./database/storage-failure.js"
 import { PluginHost } from "./plugin/host.js"
 import { type Failure, type Generation, Service } from "./plugin/service.js"
 import { State } from "./state.js"
@@ -98,7 +99,7 @@ const layer = Layer.effect(
         "plugin.id": plugin.id,
         cause: exit.cause,
       })
-      return { error: Cause.pretty(exit.cause) } as const
+      return { error: StorageFailure.message(exit.cause) ?? Cause.pretty(exit.cause) } as const
     })
 
     const activate = Effect.fn("Plugin.activate")(function* (

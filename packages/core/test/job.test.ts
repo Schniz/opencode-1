@@ -106,6 +106,23 @@ describe("Job", () => {
     }),
   )
 
+  it.live("maps a full disk failure to the storage message", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const full = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+      const job = yield* jobs.start({
+        id: "job_storage_full",
+        type: "test",
+        run: Effect.fail(full),
+      })
+
+      expect((yield* jobs.wait({ id: job.id })).info).toMatchObject({
+        status: "error",
+        error: "Storage is full",
+      })
+    }),
+  )
+
   it.live("reuses running work when started again with the same ID", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

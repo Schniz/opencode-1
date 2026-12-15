@@ -9,6 +9,7 @@ import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { Environment } from "../../environment/index.js"
 import { Formatter } from "../../formatter.js"
+import { StorageFailure } from "../../database/storage-failure.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileAccess } from "../../file-access.js"
 import { Patch } from "@opencode/util/patch"
@@ -302,6 +303,8 @@ export const Plugin = {
 }
 
 function errorMessage(error: unknown) {
+  const storage = StorageFailure.messageFromError(error)
+  if (storage !== undefined) return storage
   if (error instanceof Environment.NotFound) return "file does not exist"
   if (error instanceof Environment.WrongKind)
     return error.actual === "directory" ? "path is a directory" : `path is ${error.actual}`

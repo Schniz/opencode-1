@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
-import { Effect, Exit, Stream } from "effect"
+import { Effect, Exit, Layer, PlatformError, Stream } from "effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -11,13 +11,15 @@ import catalog from "../src/database/migration/20261130201611_blob_catalog"
 import hashes from "../src/database/migration/20261202041631_blob_hash"
 import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
-const app = (dir: string) =>
+const app = (dir: string, overrides: LayerNode.Replacements = []) =>
   AppNodeBuilder.build(LayerNode.group([BlobStore.node, Database.node]), [
     Global.node.replace(Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })),
+    ...overrides,
   ])
 
 // A PNG signature and IHDR: enough for the type.
@@ -101,6 +103,33 @@ it.effect("stores each blob as a file named by its hash and pages through them",
       yield* blobs.remove(image.id)
       expect(yield* Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))).toEqual([])
     }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
+it.effect("reports a full disk while staging bytes as storage full", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const full = PlatformError.systemError({
+      _tag: "Unknown",
+      module: "FileSystem",
+      method: "open",
+      pathOrDescriptor: path.join(dir, "data", BlobStore.DIRECTORY),
+      cause: Object.assign(new Error("ENOSPC: no space left on device, open"), { code: "ENOSPC" }),
+    })
+    const base = AppNodeBuilder.build(FSUtil.node, [
+      Global.node.replace(Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })),
+    ])
+    const failing = Layer.effect(
+      FSUtil.Service,
+      Effect.map(FSUtil.Service, (fs) => FSUtil.Service.of({ ...fs, open: () => Effect.fail(full) })),
+    ).pipe(Layer.provide(base))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const bytes = BlobStore.Bytes.of(Uint8Array.of(1, 2, 3))
+      const error = yield* blobs.stage(bytes).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(BlobStore.UnavailableError)
+      expect(error.message).toBe(`Could not store blob bytes ${bytes.hash}: Storage is full`)
+    }).pipe(Effect.provide(app(dir, [FSUtil.node.replace(failing)])))
   }),
 )
 

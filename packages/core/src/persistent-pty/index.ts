@@ -16,6 +16,7 @@ import {
 import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { Bus } from "../bus.js"
+import { StorageFailure } from "../database/storage-failure.js"
 import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
 import { ShellSelect } from "../shell/select.js"
@@ -536,7 +537,9 @@ const unexpected = (response: WireResponse) =>
   Effect.fail(new UnavailableError({ message: `unexpected opencode-pty response: ${response.type}` }))
 
 const unavailable = (error: unknown) =>
-  new UnavailableError({ message: error instanceof Error ? error.message : String(error) })
+  new UnavailableError({
+    message: StorageFailure.messageFromError(error) ?? (error instanceof Error ? error.message : String(error)),
+  })
 
 // Only a failure before the request was sent is safe to retry somewhere else.
 const pipeError = (error: DaemonError) =>

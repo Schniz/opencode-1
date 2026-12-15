@@ -6,7 +6,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { Tool } from "@opencode/schema/tool"
 import { toSessionError } from "@opencode/core/session/to-session-error"
-import { Effect } from "effect"
+import { Cause, Effect, PlatformError } from "effect"
 import { httpFailure } from "./fixture/provider-failure"
 
 const llm = (reason: AIError["reason"]) => new AIError({ reason })
@@ -294,6 +294,33 @@ describe("toSessionError", () => {
     expect(toSessionError(new Tool.Error({ message: "failed" }))).toEqual({
       type: "tool.execution",
       message: "failed",
+    })
+  })
+
+  test("maps storage failures to the storage reason instead of leaking the raw error", () => {
+    const full = Object.assign(new Error("ENOSPC: no space left on device, mkdir '/state/opencode/locks/abc.lock'"), {
+      code: "ENOSPC",
+    })
+    expect(toSessionError(full)).toEqual({ type: "unknown", message: "Storage is full" })
+    expect(toSessionError(new Cause.UnknownError(full))).toEqual({ type: "unknown", message: "Storage is full" })
+    expect(
+      toSessionError(
+        PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "makeDirectory",
+          pathOrDescriptor: "/state/opencode/locks/abc.lock",
+          cause: full,
+        }),
+      ),
+    ).toEqual({ type: "unknown", message: "Storage is full" })
+    expect(toSessionError(new ToolFailure({ message: full.message, error: full }))).toEqual({
+      type: "tool.execution",
+      message: "Storage is full",
+    })
+    expect(toSessionError(new Tool.Error({ message: "failed", error: new Error("wrap", { cause: full }) }))).toEqual({
+      type: "tool.execution",
+      message: "Storage is full",
     })
   })
 

@@ -6,6 +6,7 @@ import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { SplitBorder } from "./border"
 import { TextAttributes } from "@opentui/core"
 import { errorMessage } from "../util/error"
+import { storageErrorMessage } from "../util/storage-error"
 export type ToastOptions = {
   title?: string
   message: string
@@ -177,7 +178,7 @@ function init() {
       start(toastOptions.duration)
     },
     error: (err: unknown) => {
-      toast.show({ variant: "error", message: errorMessage(err) })
+      toast.show({ variant: "error", message: storageErrorMessage(err) ?? errorMessage(err) })
     },
     pause() {
       if (!store.currentToast || paused) return

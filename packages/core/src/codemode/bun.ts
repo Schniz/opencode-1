@@ -7,6 +7,7 @@ import { Context, Effect, Option } from "effect"
 import { constants } from "os"
 import path from "path"
 import { fileURLToPath } from "url"
+import { StorageFailure } from "../database/storage-failure.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { FileAccess } from "../file-access.js"
@@ -545,7 +546,10 @@ const nodeError = (error: unknown, syscall: string, file: string) => {
       syscall,
       path: file,
     })
-  if (error instanceof Environment.Failed && error.cause instanceof Error) return error.cause
+  if (error instanceof Environment.Failed && error.cause instanceof Error) {
+    const storage = StorageFailure.messageFromError(error)
+    return storage === undefined ? error.cause : new Error(storage, { cause: error.cause })
+  }
   return error
 }
 

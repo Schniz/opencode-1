@@ -4,6 +4,7 @@ import net from "node:net"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
+import { StorageFailure } from "../database/storage-failure.js"
 
 const ProtocolVersion = 9
 const MaxFrameBytes = 8 * 1024 * 1024
@@ -745,5 +746,8 @@ function responseError(message: string) {
 }
 
 function failure(kind: DaemonError["kind"], cause: unknown) {
-  return new DaemonError({ kind, message: cause instanceof Error ? cause.message : String(cause) })
+  return new DaemonError({
+    kind,
+    message: StorageFailure.messageFromError(cause) ?? (cause instanceof Error ? cause.message : String(cause)),
+  })
 }

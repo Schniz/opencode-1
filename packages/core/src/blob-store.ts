@@ -10,6 +10,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { Database } from "./database/database.js"
+import { StorageFailure } from "./database/storage-failure.js"
 import type { SessionSchema } from "./session/schema.js"
 import { BlobV2Table } from "./blob-store/sql.js"
 import { BlobRefTable } from "./session/sql.js"
@@ -284,7 +285,9 @@ const layer = Layer.effect(
     const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
       const part = path.join(directory, id + ".part")
       const unavailable = (cause: unknown) =>
-        new UnavailableError({ message: `Could not store blob ${id}: ${String(cause)}` })
+        new UnavailableError({
+          message: `Could not store blob ${id}: ${StorageFailure.messageFromError(cause) ?? String(cause)}`,
+        })
       const written = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.mapError(unavailable))
@@ -348,7 +351,9 @@ const layer = Layer.effect(
       if (yield* exists(file(hash))) return yield* fs.chmod(file(hash), 0o400).pipe(Effect.ignore)
       const part = path.join(directory, ID.create() + ".part")
       const unavailable = (cause: unknown) =>
-        new UnavailableError({ message: `Could not store blob bytes ${hash}: ${String(cause)}` })
+        new UnavailableError({
+          message: `Could not store blob bytes ${hash}: ${StorageFailure.messageFromError(cause) ?? String(cause)}`,
+        })
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.mapError(unavailable))

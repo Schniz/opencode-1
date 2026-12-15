@@ -20,6 +20,7 @@ import { messagePrompt } from "./session.shared"
 import { createSubagentTracker, toolCommit, toolFinalPhase } from "./stream-v2.subagent"
 import { normalizeTool, toolOutputText } from "./tool"
 import { toolDisplayContent } from "../util/tool-display"
+import { formatStorageMessage } from "../util/error"
 import type {
   FooterApi,
   FooterPatch,
@@ -166,13 +167,13 @@ type State = {
 }
 
 export function formatUnknownError(error: unknown): string {
-  if (typeof error === "string") return error
-  if (error instanceof Error) return error.message || error.name
+  if (typeof error === "string") return formatStorageMessage(error)
+  if (error instanceof Error) return formatStorageMessage(error.message || error.name)
   if (error && typeof error === "object") {
     const message = "message" in error ? error.message : undefined
-    if (typeof message === "string" && message.trim()) return message
+    if (typeof message === "string" && message.trim()) return formatStorageMessage(message)
     const tag = "_tag" in error ? error._tag : undefined
-    if (typeof tag === "string" && tag.trim()) return tag
+    if (typeof tag === "string" && tag.trim()) return formatStorageMessage(tag)
   }
   return "unknown error"
 }
@@ -191,7 +192,7 @@ function globalForm(form: FormInfo, location: LocationRef): MiniFormRequest {
 }
 
 function errorMessage(error: { message?: string; _tag?: string }) {
-  return error.message || error._tag || "Session execution failed"
+  return formatStorageMessage(error.message || error._tag || "Session execution failed")
 }
 
 function pendingPrompt(item: SessionInboxInfo): PendingPrompt | undefined {

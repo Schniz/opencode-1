@@ -68,6 +68,21 @@ it.live("removes a failed plugin's hooks and RPC handlers without affecting heal
   }),
 )
 
+it.live("reports a full disk plugin load failure as storage full", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const full = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+    yield* plugins.activate([
+      {
+        id: "full-disk",
+        revision: "1",
+        effect: () => Effect.die(full),
+      },
+    ])
+    expect((yield* plugins.list())[0]?.state).toEqual({ status: "failed", error: "Storage is full" })
+  }),
+)
+
 Array.of("reload", "teardown").forEach((boundary) =>
   it.live(`does not join queued failed-plugin cleanup during ${boundary}`, () =>
     Effect.gen(function* () {

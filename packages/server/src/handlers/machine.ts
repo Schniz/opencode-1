@@ -4,6 +4,7 @@ import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { EnvironmentPath } from "@opencode/core/environment/path"
+import { StorageFailure } from "@opencode/core/database/storage-failure"
 import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
@@ -441,11 +442,13 @@ export const makeMachine = Effect.gen(function* () {
     })
 
   // A workspace whose provider could not wake it, or is no longer registered.
-  const unavailable = (workspace: string, cause?: unknown) =>
-    new ServiceUnavailableError({
-      message: `workspace ${workspace} is unavailable${cause instanceof Error && cause.message ? `: ${cause.message}` : ""}`,
+  const unavailable = (workspace: string, cause?: unknown) => {
+    const reason = StorageFailure.messageFromError(cause) ?? (cause instanceof Error ? cause.message : undefined)
+    return new ServiceUnavailableError({
+      message: `workspace ${workspace} is unavailable${reason ? `: ${reason}` : ""}`,
       service: workspace,
     })
+  }
 
   // A machine or workspace path's environment and the path as written there, before anything is asked of it.
   const parse = Effect.fnUntraced(function* (text: string) {
@@ -535,7 +538,9 @@ export const makeMachine = Effect.gen(function* () {
           if (error.transient || error.cause instanceof NotSent)
             return Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
           // The machine answered and refused, such as a file it may not open or a listing too large to send.
-          const reason = error.cause instanceof Error ? error.cause.message : String(error.cause)
+          const reason =
+            StorageFailure.messageFromError(error) ??
+            (error.cause instanceof Error ? error.cause.message : String(error.cause))
           const message = `${machine} could not serve ${text}: ${reason}`
           return Effect.fail(
             /EACCES|EPERM|permission denied|access is denied/i.test(reason)

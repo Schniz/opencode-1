@@ -3,6 +3,7 @@ export * as CodeModeJob from "./job.js"
 import { Identifier } from "@opencode/schema/identifier"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, Semaphore } from "effect"
 import { extension } from "mime-types"
+import { StorageFailure } from "../database/storage-failure.js"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
@@ -111,7 +112,9 @@ const finish = (
         yield* restore(CodeModeTool.parkSaved(id))
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
+      const text = Exit.isFailure(bounded)
+        ? (StorageFailure.message(bounded.cause) ?? Cause.pretty(bounded.cause))
+        : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
       const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
       const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`

@@ -1,6 +1,7 @@
 use futures_util::stream::BoxStream;
 use opencode_api::client::Client;
 use opencode_api::error::Error;
+use opencode_util::storage;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -35,6 +36,14 @@ pub fn classify(error: &Error) -> Failure {
                     safe_message: declared.message.clone().unwrap_or_default(),
                     service: Some("command".to_owned()),
                     error_name: Some("CommandExecutionError".to_owned()),
+                    status: None,
+                    retry_after_ms: None,
+                },
+                // The server's UnknownError message explains a storage failure, so it reaches the client.
+                Some("UnknownError") => Failure::ServiceFailure {
+                    safe_message: storage::format_message(declared.message.as_deref().unwrap_or_default()).into_owned(),
+                    service: None,
+                    error_name: Some("UnknownError".to_owned()),
                     status: None,
                     retry_after_ms: None,
                 },

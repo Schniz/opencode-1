@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { UnknownError } from "@opencode/protocol/errors"
+import { Effect } from "effect"
+import { ACPClient } from "../../src/acp/client"
 import { ACPError } from "../../src/acp/error"
 import { delivered, rpcError, startSession, textDelta, type Wire } from "./wire-fixture"
 
@@ -14,6 +17,15 @@ describe("acp errors", () => {
     expect(serialized).not.toContain("sk-ant-secret")
     expect(serialized).not.toContain("oauth refresh token")
     expect(serialized).not.toContain("stack")
+  })
+
+  test("maps an unknown storage-full error to the hint with a safe message", async () => {
+    const error = await Effect.runPromise(ACPClient.classify(new UnknownError({ message: "Storage is full" })).pipe(Effect.flip))
+    const requestError = ACPError.toRequestError(error)
+
+    expect(requestError.code).toBe(-32603)
+    expect(requestError.message).toBe("Internal error: Storage is full. Free up disk space and try again.")
+    expect(requestError.data).toEqual({ errorName: "UnknownError" })
   })
 })
 

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use opencode_api::generated::{SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent};
 use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer};
 use opencode_tui_ui::tool_info::{ToolInput, tool_metadata};
+use opencode_util::storage;
 use opentui::syntax::SyntaxTheme;
 
 use opencode_tui_ui::locale::duration;
@@ -281,7 +282,8 @@ impl Shown {
         let code = ToolInput::of(state).get("code").non_empty().map(str::to_owned);
         let text = match state {
             SessionMessageAssistantToolState::Error(state) => {
-                Some(strip_ansi_sequences(&state.error.message)).filter(|text| !text.is_empty())
+                Some(strip_ansi_sequences(&storage::format_message(&state.error.message)))
+                    .filter(|text| !text.is_empty())
             }
             SessionMessageAssistantToolState::Completed(state) => Some(strip_ansi_sequences(
                 state

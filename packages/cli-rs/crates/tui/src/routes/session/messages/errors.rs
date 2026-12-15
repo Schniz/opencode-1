@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use opencode_api::generated::{SessionMessageAssistant, SessionMessageAssistantRetry, SessionStructuredError};
+use opencode_util::storage;
 use opencode_util::time::{self, Zone};
 
 use super::list::Context;
@@ -13,7 +14,7 @@ const DAY_MS: f64 = 86_400_000.0;
 
 pub fn message(error: &SessionStructuredError) -> String {
     if !error.message.is_empty() {
-        return error.message.clone();
+        return storage::format_message(&error.message).into_owned();
     }
     serde_json::to_string_pretty(error).unwrap_or_else(|_| "unknown error".to_owned())
 }
@@ -244,7 +245,11 @@ impl RetryInner {
         let Some(retry) = self.retry.borrow().clone() else { return 0 };
         let seconds = ((retry.at - now()) / 1000.0).ceil().max(0.0) as u64;
         let when = if seconds > 0 { format!("Retrying in {seconds}s") } else { "Retry due".to_owned() };
-        self.text.set_text(format!("⚠ {when} · attempt {} · {}", retry.attempt, retry.error.message));
+        self.text.set_text(format!(
+            "⚠ {when} · attempt {} · {}",
+            retry.attempt,
+            storage::format_message(&retry.error.message)
+        ));
         seconds
     }
 }
@@ -630,6 +635,20 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: bool) {
 mod tests {
     use super::*;
     use opencode_api::generated::SessionStructuredErrorResponse;
+
+    #[test]
+    fn storage_full_errors_show_the_hint() {
+        let error = SessionStructuredError {
+            r#type: "storage".to_owned(),
+            message: "Storage is full".to_owned(),
+            status: None,
+            response: None,
+            retry_after_ms: None,
+        };
+        assert_eq!(message(&error), opencode_util::storage::STORAGE_FULL_HINT);
+        let plain = SessionStructuredError { message: "boom".to_owned(), ..error };
+        assert_eq!(message(&plain), "boom");
+    }
 
     fn refusal(r#type: &str, status: i64, body: &str) -> SessionStructuredError {
         SessionStructuredError {

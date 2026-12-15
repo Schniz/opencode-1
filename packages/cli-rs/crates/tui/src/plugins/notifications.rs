@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use opencode_api::generated::V2Event;
 use opencode_plugin::abi::{self, Attention, Sound, SoundName, Toast, Variant, When};
+use opencode_util::storage;
 
 pub const ID: &str = "opencode.notifications";
 
@@ -142,8 +143,9 @@ impl Tracker {
                 let error = &event.data.error;
                 if !matches!(error.r#type.as_str(), "provider.free-limit" | "provider.go-limit" | "provider.go-access")
                 {
-                    actions.push(request(sessions, Some(id), error.message.clone(), SoundName::Error, None));
-                    actions.push(Action::Toast { session: id.clone(), message: error.message.clone() });
+                    let message = storage::format_message(&error.message).into_owned();
+                    actions.push(request(sessions, Some(id), message.clone(), SoundName::Error, None));
+                    actions.push(Action::Toast { session: id.clone(), message });
                 }
                 self.ended(id, sessions, &mut actions);
             }
@@ -309,6 +311,25 @@ mod tests {
             ],
         );
         assert_eq!(actions, [boom(), toast(), boom(), toast()]);
+    }
+
+    #[test]
+    fn storage_full_failures_use_the_hint() {
+        let fake = Fake::new();
+        let mut tracker = Tracker::default();
+        let full = event(serde_json::json!({
+            "type": "session.execution.failed",
+            "data": { "sessionID": "session", "error": { "type": "unknown", "message": "Storage is full" } },
+        }));
+        let hint = opencode_util::storage::STORAGE_FULL_HINT;
+        let actions = run(&fake, &mut tracker, &[execution("started", "session"), full]);
+        assert_eq!(
+            actions,
+            [
+                notified("Demo session", hint, SoundName::Error, true),
+                Action::Toast { session: "session".to_owned(), message: hint.to_owned() },
+            ]
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use opencode_api::generated::types::{
     SessionStatsTools,
 };
 use opencode_tui_ui::activity_calendar::{activity_calendar, time_zone};
+use opencode_util::storage;
 use opencode_util::time::{self, Date, Zone};
 use opencode_util::{bail, err, error};
 use serde_json::Value;
@@ -103,8 +104,11 @@ async fn request<T>(url: &str, call: impl Future<Output = error::Result<T>>) -> 
 // `errorMessage`: a declared error's message, else the error's own text.
 fn message(error: &error::Error) -> String {
     match error.downcast_ref::<ApiError>().and_then(ApiError::declared) {
-        Some(declared) => declared.message.clone().unwrap_or_default(),
-        None => format!("{error:#}"),
+        Some(declared) => declared
+            .message
+            .as_deref()
+            .map_or_else(String::new, |message| storage::format_message(message).into_owned()),
+        None => storage::format_message(&format!("{error:#}")).into_owned(),
     }
 }
 

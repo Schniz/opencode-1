@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use indexmap::IndexMap;
+use opencode_util::storage;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -219,7 +220,7 @@ pub enum Error {
     /// An existing `service.json` failed schema decoding (`ServiceConfig.InvalidError`).
     #[error("Invalid service config at {}: {issue}", path.display())]
     InvalidConfig { path: PathBuf, issue: String },
-    #[error(transparent)]
+    #[error("{}", storage::format_io_error(.0))]
     Io(#[from] io::Error),
 }
 
@@ -564,6 +565,14 @@ mod tests {
         })
         .unwrap();
         ServiceConfig::new(&paths, channel)
+    }
+
+    #[test]
+    fn a_full_disk_error_shows_the_storage_hint() {
+        let error: Error = io::Error::from(io::ErrorKind::StorageFull).into();
+        assert_eq!(error.to_string(), storage::STORAGE_FULL_HINT);
+        let invalid = Error::Invalid("bad".to_owned());
+        assert_eq!(invalid.to_string(), "bad");
     }
 
     #[test]

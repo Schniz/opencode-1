@@ -252,6 +252,16 @@ async fn a_reply_error_carries_the_status_and_the_body() {
 }
 
 #[tokio::test]
+async fn declared_storage_full_response_shows_the_hint() {
+    let script = Script::new(500, "application/json", r#"{"_tag":"UnknownError","message":"Storage is full"}"#);
+    let call = opencode_api::client::Call::new("GET", "/x".to_owned(), 200, &[500]);
+    let error = client(&script).json::<Value>(call).await.unwrap_err();
+    assert_eq!(error.error_message(), opencode_util::storage::STORAGE_FULL_HINT);
+    assert_eq!(error.tui_message(), opencode_util::storage::STORAGE_FULL_HINT);
+    assert_eq!(error.to_string(), format!("UnknownError: {}", opencode_util::storage::STORAGE_FULL_HINT));
+}
+
+#[tokio::test]
 async fn unknown_error_bodies_decode_on_undeclared_5xx_statuses() {
     let input = SessionGetInput { session_id: "ses_1".into() };
     let script = Script::new(

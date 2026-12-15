@@ -17,6 +17,10 @@ pub const FILE: &str = "plugin-approvals.json";
 /// The most bytes of plugin files a hash reads: a larger tree is refused.
 pub const LIMIT: u64 = 512 * 1024 * 1024;
 
+fn io_error(path: &Path, error: std::io::Error) -> String {
+    opencode_util::storage::format_io_error_with_context(&path.display().to_string(), &error)
+}
+
 /// What an approval names: the plugin directory it was found as, the real path of that directory, and the SHA-256 of
 /// its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +38,7 @@ impl Artifact {
     /// the plugin imports is not part of it. A hash drawn while a file's time is too recent to vouch for it is not
     /// kept, so a save in the same tick as the last one is read again ([RACY]).
     pub fn tree(target: &Path) -> Result<Self, String> {
-        let error = |error: std::io::Error| format!("{}: {error}", target.display());
+        let error = |error: std::io::Error| io_error(target, error);
         let path = std::fs::canonicalize(target).map_err(error)?;
         if !path.is_dir() {
             return Err(format!("{}: not a directory", path.display()));
@@ -72,7 +76,7 @@ impl Artifact {
         if staged.is_dir() {
             return Ok(staged);
         }
-        let error = |error: std::io::Error| format!("{}: {error}", root.display());
+        let error = |error: std::io::Error| io_error(root, error);
         std::fs::create_dir_all(root).map_err(error)?;
         let partial = root.join(format!(
             ".{}.{}.{}",
@@ -203,7 +207,7 @@ fn fingerprint(path: &Path) -> Result<(u64, bool), String> {
         if depth > 32 {
             return Err(format!("{}: nested too deep", dir.display()));
         }
-        let error = |error: std::io::Error| format!("{}: {error}", dir.display());
+        let error = |error: std::io::Error| io_error(dir, error);
         let mut entries: Vec<_> = std::fs::read_dir(dir).map_err(error)?.collect::<Result<_, _>>().map_err(error)?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
@@ -259,7 +263,7 @@ fn install_sha256(tree: &str, root: &Path) -> Result<String, String> {
         match std::fs::read(root.join(name)) {
             Ok(bytes) => context.update(&bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => context.update(b"-"),
-            Err(error) => return Err(format!("{}: {error}", root.join(name).display())),
+            Err(error) => return Err(io_error(&root.join(name), error)),
         }
     }
     Ok(context.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
@@ -287,7 +291,7 @@ fn walk(
     if depth > 32 {
         return Err(format!("{}: nested too deep", dir.display()));
     }
-    let error = |error: std::io::Error| format!("{}: {error}", dir.display());
+    let error = |error: std::io::Error| io_error(dir, error);
     let mut entries: Vec<_> = std::fs::read_dir(dir).map_err(error)?.collect::<Result<_, _>>().map_err(error)?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
@@ -337,7 +341,7 @@ impl<R: Read, W: std::io::Write> Read for Tee<'_, R, W> {
 /// The SHA-256 in hex of the file at `path`, counted in [`hashed`].
 #[cfg(any(feature = "ts", script))]
 pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut file = File::open(path).map_err(|error| io_error(path, error))?;
     sha256(&mut file).map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -347,7 +351,8 @@ fn sha256(reader: &mut impl Read) -> Result<String, String> {
     let mut buffer = vec![0; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let read = reader.read(&mut buffer).map_err(|error| error.to_string())?;
+        let read =
+            reader.read(&mut buffer).map_err(|error| opencode_util::storage::format_io_error(&error).into_owned())?;
         if read == 0 {
             break;
         }
@@ -451,7 +456,10 @@ impl Approvals {
         }
         let mut scratch = self.scratch.borrow_mut();
         if scratch.is_none() {
-            *scratch = Some(opencode_util::temp::tempdir().map_err(|error| error.to_string())?);
+            *scratch = Some(
+                opencode_util::temp::tempdir()
+                    .map_err(|error| opencode_util::storage::format_io_error(&error).into_owned())?,
+            );
         }
         Ok(scratch.as_ref().map(|scratch| scratch.path().to_path_buf()).unwrap_or_default())
     }
@@ -514,14 +522,14 @@ fn trusted(file: &Path, project: &Path) -> Result<(), String> {
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-    let real = std::fs::canonicalize(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    builder.create(directory).map_err(|error| io_error(directory, error))?;
+    let real = std::fs::canonicalize(directory).map_err(|error| io_error(directory, error))?;
     let project = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     if real.starts_with(&project) {
         return Err(format!("the state directory {} is inside the project", real.display()));
     }
     #[cfg(unix)]
-    private(&std::fs::metadata(&real).map_err(|error| error.to_string())?)
+    private(&std::fs::metadata(&real).map_err(|error| io_error(&real, error))?)
         .map_err(|error| format!("the state directory {}: {error}", real.display()))?;
     Ok(())
 }
@@ -547,7 +555,7 @@ fn private(metadata: &std::fs::Metadata) -> Result<(), String> {
 fn load(file: &Path) -> Result<Vec<Value>, String> {
     let metadata = match std::fs::symlink_metadata(file) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        result => result.map_err(|error| error.to_string())?,
+        result => result.map_err(|error| io_error(file, error))?,
     };
     if !metadata.file_type().is_file() {
         return Err("not a regular file".to_owned());
@@ -556,11 +564,11 @@ fn load(file: &Path) -> Result<Vec<Value>, String> {
     options.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-    let handle = options.open(file).map_err(|error| error.to_string())?;
+    let handle = options.open(file).map_err(|error| io_error(file, error))?;
     #[cfg(unix)]
-    private(&handle.metadata().map_err(|error| error.to_string())?)?;
+    private(&handle.metadata().map_err(|error| io_error(file, error))?)?;
     let mut bytes = Vec::new();
-    handle.take(16 * 1024 * 1024).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    handle.take(16 * 1024 * 1024).read_to_end(&mut bytes).map_err(|error| io_error(file, error))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("not a list of decisions: {error}"))
 }
 
@@ -580,7 +588,7 @@ fn update(file: &Path, change: impl FnOnce(&mut Vec<Value>) -> Result<(), String
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    opencode_util::busy::replace(file, &temp, &options, &text).map_err(|error| format!("{}: {error}", file.display()))
+    opencode_util::busy::replace(file, &temp, &options, &text).map_err(|error| io_error(file, error))
 }
 
 /// The lock of `file`, a file beside it, held until the result drops. Another client holds it only while it writes,
@@ -591,7 +599,7 @@ fn lock(file: &Path) -> Result<File, String> {
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let handle = options.open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let handle = options.open(&path).map_err(|error| io_error(&path, error))?;
     for _ in 0..300 {
         match handle.try_lock() {
             Ok(()) => return Ok(handle),
@@ -602,7 +610,7 @@ fn lock(file: &Path) -> Result<File, String> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(std::fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
+            Err(std::fs::TryLockError::Error(error)) => return Err(io_error(&path, error)),
         }
     }
     Err(format!("{}: another opencode holds it", path.display()))

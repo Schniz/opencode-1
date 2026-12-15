@@ -5,6 +5,7 @@ import {
   InvalidCursorError,
   InvalidRequestError,
   SessionNotFoundError,
+  UnknownError,
 } from "@opencode/protocol/errors"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
@@ -37,7 +38,20 @@ export function classify(error: unknown): Effect.Effect<never, ACPError.Error> {
         errorName: "CommandExecutionError",
       }),
     )
+  // The server's UnknownError message is safe to show, such as the storage-full hint.
+  if (error instanceof UnknownError)
+    return Effect.fail(
+      new ACPError.ServiceFailureError({
+        safeMessage: formatStorageMessage(error.message),
+        errorName: "UnknownError",
+      }),
+    )
   return Effect.die(error)
+}
+
+// Matches `formatStorageMessage` in `@opencode/tui`'s util/error.
+function formatStorageMessage(message: string) {
+  return message === "Storage is full" ? "Storage is full. Free up disk space and try again." : message
 }
 
 export function decodeSessionID(value: string) {

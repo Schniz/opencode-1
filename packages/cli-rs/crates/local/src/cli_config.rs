@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 use opencode_api_types::js::truthy;
+use opencode_util::storage;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -484,10 +485,21 @@ fn changes(before: Option<&Value>, after: Option<&Value>, path: &mut Vec<Segment
 pub enum Error {
     #[error(transparent)]
     Lock(#[from] lock::Error),
-    #[error("Failed to read CLI config: {0}")]
+    #[error("{}", storage::format_io_error_with_context("Failed to read CLI config", .0))]
     Read(io::Error),
-    #[error("Failed to update CLI config: {0}")]
+    #[error("{}", update_message(.0))]
     Update(String),
+}
+
+fn update_message(message: &str) -> std::borrow::Cow<'_, str> {
+    if message == storage::STORAGE_FULL_HINT {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    std::borrow::Cow::Owned(format!("Failed to update CLI config: {message}"))
+}
+
+fn update_io(error: io::Error) -> Error {
+    Error::Update(storage::format_io_error(&error).into_owned())
 }
 
 /// `Config.Service`: the `cli.json` of one config directory, with the overlay of
@@ -562,13 +574,11 @@ impl CliConfig {
     /// decode, or the update fails as in TypeScript.
     pub fn update_value(&self, change: impl FnOnce(&mut Value)) -> Result<Info, Error> {
         self.locked(|| {
-            let migration = migrate::run(&self.file, &self.config, &self.state)
-                .map_err(|error| Error::Update(error.to_string()))?;
+            let migration = migrate::run(&self.file, &self.config, &self.state).map_err(update_io)?;
             if let Some(cause) = migration.as_ref().and_then(|m| m.cause.as_ref()) {
-                return Err(Error::Update(cause.to_string()));
+                return Err(Error::Update(storage::format_io_error(cause).into_owned()));
             }
-            let current =
-                self.load(migration.map(|m| m.info)).map_err(|error| Error::Update(error.to_string()))?.to_value();
+            let current = self.load(migration.map(|m| m.info)).map_err(update_io)?.to_value();
             let mut next = current.clone();
             change(&mut next);
             let mut edits = Vec::new();
@@ -578,7 +588,7 @@ impl CliConfig {
             }
             let text = self
                 .read()
-                .map_err(|error| Error::Update(error.to_string()))?
+                .map_err(update_io)?
                 .unwrap_or_else(|| jsonc::stringify_pretty(&serde_json::json!({ "$schema": SCHEMA_URL })));
             let updated = edits.iter().try_fold(text, |text, (path, value)| {
                 jsonc::modify(&text, path, value.as_ref()).map_err(|error| Error::Update(error.to_string()))
@@ -587,8 +597,7 @@ impl CliConfig {
                 return Err(Error::Update("Invalid CLI config update".into()));
             };
             let body = if updated.ends_with('\n') { updated } else { updated + "\n" };
-            write_private(&self.file, &self.file.with_extension("json.tmp"), &body)
-                .map_err(|error| Error::Update(error.to_string()))?;
+            write_private(&self.file, &self.file.with_extension("json.tmp"), &body).map_err(update_io)?;
             Ok(merge(&[Some(config.to_value()), self.content.clone()]))
         })?
     }
@@ -753,6 +762,17 @@ impl Resolved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_full_errors_show_the_hint() {
+        assert_eq!(update_io(io::Error::from(io::ErrorKind::StorageFull)).to_string(), storage::STORAGE_FULL_HINT);
+        assert_eq!(Error::Read(io::Error::from(io::ErrorKind::StorageFull)).to_string(), storage::STORAGE_FULL_HINT);
+        assert_eq!(Error::Update("disk full".to_owned()).to_string(), "Failed to update CLI config: disk full");
+        assert_eq!(
+            Error::Read(io::Error::from(io::ErrorKind::PermissionDenied)).to_string(),
+            format!("Failed to read CLI config: {}", io::Error::from(io::ErrorKind::PermissionDenied))
+        );
+    }
 
     #[test]
     fn reloading_keeps_the_initial_tabs_environment() {

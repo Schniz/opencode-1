@@ -1,3 +1,4 @@
+import { StorageFailure } from "@opencode/core/database/storage-failure"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { InvalidRequestError, UnknownError } from "@opencode/protocol/errors"
 import { Global } from "@opencode/util/global"
@@ -27,7 +28,7 @@ export const DebugHandler = HttpApiBuilder.group(Api, "server.debug", (handlers)
                   // The reason (a missing permission, a file where the directory should be) is usually the caller's to fix.
                   Effect.fail(
                     new UnknownError({
-                      message: `Failed to write heap snapshot: ${cause.cause instanceof Error ? cause.cause.message : cause.message}`,
+                      message: `Failed to write heap snapshot: ${StorageFailure.messageFromError(cause) ?? (cause.cause instanceof Error ? cause.cause.message : cause.message)}`,
                       ref,
                     }),
                   ),

@@ -4,6 +4,7 @@ import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
+import { StorageFailure } from "../../database/storage-failure.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
@@ -194,7 +195,10 @@ const layer = Layer.effect(
                     reason: "manual",
                     error: Cause.hasInterruptsOnly(compacted.cause)
                       ? { type: "aborted", message: "Compaction cancelled" }
-                      : { type: "compaction.failed", message: Cause.pretty(compacted.cause) },
+                      : {
+                          type: "compaction.failed",
+                          message: StorageFailure.message(compacted.cause) ?? Cause.pretty(compacted.cause),
+                        },
                     inputID,
                   })
                   return yield* Effect.failCause(compacted.cause)

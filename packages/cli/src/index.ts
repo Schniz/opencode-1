@@ -179,10 +179,14 @@ Effect.gen(function* () {
   // desktop and `Service.ensure` only capture stderr from `serve --service`, so this is the only
   // channel through which a startup failure's reason reaches the user.
   Effect.tapCause((cause) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       if (Cause.hasInterruptsOnly(cause)) return
-      if (!getErrorReported(Cause.squash(cause))) return
-      process.stderr.write(Cause.pretty(cause) + "\n")
+      const error = Cause.squash(cause)
+      if (!getErrorReported(error)) return
+      const storage = yield* Effect.promise(() => import("@opencode/tui/util/storage-error")).pipe(
+        Effect.orElseSucceed(() => undefined),
+      )
+      process.stderr.write((storage?.storageErrorMessage(error) ?? Cause.pretty(cause)) + "\n")
     }),
   ),
   NodeRuntime.runMain({

@@ -1,3 +1,4 @@
+import { StorageFailure } from "@opencode/core/database/storage-failure"
 import { Session } from "@opencode/core/session"
 import type { Snapshot } from "@opencode/core/snapshot"
 import { Skill } from "@opencode/core/skill"
@@ -33,14 +34,23 @@ export function failedMessageDecode(error: Session.MessageDecodeError) {
   )
 }
 
-/** Snapshot repositories are host state clients cannot repair, so surface only a log reference. */
+/**
+ * Snapshot repositories are host state clients cannot repair, so surface only a log reference — except a storage
+ * failure, whose reason the client can act on (free space).
+ */
 export function failedSnapshot(operation: string, sessionID: Session.ID) {
   return (error: Snapshot.Error) => {
     const ref = `err_${crypto.randomUUID().slice(0, 8)}`
     return Effect.logError(`failed to ${operation}`, { cause: error }).pipe(
       Effect.annotateLogs({ ref, sessionID }),
       Effect.andThen(
-        Effect.fail(new UnknownError({ message: "Unexpected server error. Check server logs for details.", ref })),
+        Effect.fail(
+          new UnknownError({
+            message:
+              StorageFailure.messageFromError(error) ?? "Unexpected server error. Check server logs for details.",
+            ref,
+          }),
+        ),
       ),
     )
   }

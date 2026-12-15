@@ -2,6 +2,7 @@ import { EOL } from "node:os"
 import { Cause, Effect, Exit } from "effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
+import { storageErrorMessage } from "@opencode/tui/util/storage-error"
 import { Npm } from "@opencode/util/npm"
 import { Config } from "../../../config"
 import { ServerConnection } from "../../../services/server-connection"
@@ -70,7 +71,9 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
           name: target,
           ...(installed.version ? { version: displayVersion(installed.version) } : {}),
           outdated: Exit.isSuccess(outdated) && outdated.value,
-          ...(Exit.isFailure(outdated) ? { error: Cause.pretty(outdated.cause) } : {}),
+          ...(Exit.isFailure(outdated)
+            ? { error: storageErrorMessage(outdated.cause) ?? Cause.pretty(outdated.cause) }
+            : {}),
         }
       }),
     { concurrency: "unbounded" },

@@ -4,6 +4,7 @@ import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
 import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
+import { StorageFailure } from "../database/storage-failure.js"
 import { Environment } from "../environment/index.js"
 import { Machine } from "../machine/index.js"
 
@@ -235,7 +236,7 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     Effect.sync(() => {
       const next = createWriteStream(storagePath, { mode: 0o600 })
       next.on("error", (cause) => {
-        outputError ??= cause.message
+        outputError ??= StorageFailure.messageFromError(cause) ?? cause.message
       })
       return next
     }),

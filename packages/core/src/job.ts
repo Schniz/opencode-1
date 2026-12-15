@@ -21,6 +21,7 @@ import { Event } from "@opencode/schema/job"
 import type { Info as JobInfo, Progress as JobProgress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { StorageFailure } from "./database/storage-failure.js"
 import { JobList } from "./job/list.js"
 import { type Recovery, RecoverySchema } from "./job/recovery.js"
 import { JobTable } from "./job/sql.js"
@@ -272,6 +273,8 @@ function matchesSession(job: Active, sessionID: SessionSchema.ID) {
 }
 
 function errorText(cause: Cause.Cause<unknown>) {
+  const storage = StorageFailure.message(cause)
+  if (storage !== undefined) return storage
   const render = (error: Error): string => {
     const message = error.message || error.name || "Unknown error"
     if (!(error.cause instanceof Error)) return message

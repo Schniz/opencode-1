@@ -7,6 +7,7 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
+import { StorageFailure } from "./database/storage-failure.js"
 import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
 
@@ -58,6 +59,8 @@ const cleanup = Effect.fn("ToolOutput.cleanup")(function* (fs: FSUtil.Interface,
 
 // The system error message ("ENOSPC: no space left on device, write") without the stack or wrapper text.
 const describe = (error: FSUtil.Error) => {
+  const storage = StorageFailure.messageFromError(error)
+  if (storage !== undefined) return storage
   const cause = error._tag === "PlatformError" ? error.reason.cause : error.cause
   return cause instanceof Error ? cause.message.split("\n")[0] : error.message
 }

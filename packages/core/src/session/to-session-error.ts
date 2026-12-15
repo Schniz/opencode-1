@@ -10,6 +10,7 @@ import { Machine } from "../machine/index.js"
 import { Machines } from "../machine/machines.js"
 import { Permission } from "../permission.js"
 import { Integration } from "../integration.js"
+import { StorageFailure } from "../database/storage-failure.js"
 import { AgentNotFoundError, StepFailedError } from "./error.js"
 import { ModelResolver } from "../model-resolver.js"
 import { ModelRetry } from "../model-retry.js"
@@ -78,6 +79,9 @@ export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }
   if (cause instanceof ToolFailure || cause instanceof Tool.Error) {
     if (cause.error === undefined) return { type: "tool.execution", message: cause.message }
+    // A storage failure says why, however the tool wrapped it; the raw filesystem or SQL error must not leak.
+    const storage = StorageFailure.messageFromError(cause.error)
+    if (storage !== undefined) return { type: "tool.execution", message: storage }
     // A machine failure says why, however the tool wrapped it; every other cause keeps the tool's curated message.
     const machine = machineMessage(cause.error)
     if (machine !== undefined) return { type: "tool.execution", message: machine }
@@ -101,6 +105,9 @@ export function toSessionError(cause: unknown): SessionError.Error {
   )
     return { type: "provider.no-route", message: cause.message }
   if (cause instanceof Integration.AuthorizationError) return { type: "provider.auth", message: cause.message }
+  // A squashed storage failure (a Bus SQL write dying, a tryPromise or filesystem ENOSPC) reads as storage, not raw.
+  const storage = StorageFailure.messageFromError(cause)
+  if (storage !== undefined) return { type: "unknown", message: storage }
   return { type: "unknown", message: cause instanceof Error ? cause.message : String(cause) }
 }
 
@@ -200,7 +207,8 @@ function unreachable(reason: AIError["reason"]): SessionError.Error {
 function providerError(type: string, reason: AIError["reason"]): SessionError.Error {
   const status = reason.http?.status
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
-  const message = Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ?? reason.message
+  const message =
+    Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ?? reason.message
   return {
     type,
     message: ModelRetry.isCertificateFailure(reason) ? message + CERTIFICATE_HINT : message,

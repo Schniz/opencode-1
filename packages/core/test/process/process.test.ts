@@ -3,7 +3,7 @@ import fs from "fs/promises"
 import { randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { Effect, Exit, Fiber, Stream } from "effect"
+import { Effect, Exit, Fiber, PlatformError, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
@@ -57,6 +57,27 @@ describe("AppProcess", () => {
 
         expect(error).toBeInstanceOf(AppProcess.AppProcessError)
         expect(error.command).toBe(NODE)
+      }),
+    )
+
+    it.live(
+      "maps a full disk cause to the storage message",
+      Effect.sync(() => {
+        const full = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "makeDirectory",
+          pathOrDescriptor: "/tmp/output",
+          cause: Object.assign(new Error("ENOSPC: no space left on device, mkdir '/tmp/output'"), {
+            code: "ENOSPC",
+          }),
+        })
+        expect(new AppProcess.AppProcessError({ command: "sh", cause: full }).message).toBe(
+          "Command failed: sh: Storage is full",
+        )
+        expect(new AppProcess.AppProcessError({ command: "sh", cause: new Error("boom") }).message).toBe(
+          "Command failed: sh: boom",
+        )
       }),
     )
 

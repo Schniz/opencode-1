@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Layer, PlatformError } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -69,6 +69,36 @@ describe("ToolOutput", () => {
         }),
       { maxLines: 2, maxBytes: 1_000 },
     ),
+  )
+
+  it.live("reports a full disk when the full output cannot be saved", () =>
+    withTempDir((tmp) => {
+      const full = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "writeFileString",
+        pathOrDescriptor: "tool-output",
+        cause: Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
+      })
+      const base = AppNodeBuilder.build(FSUtil.node, [Global.node.replace(Global.layerWith({ data: tmp.path }))])
+      const failing = Layer.effect(
+        FSUtil.Service,
+        Effect.map(FSUtil.Service, (fs) => FSUtil.Service.of({ ...fs, writeFileString: () => Effect.fail(full) })),
+      ).pipe(Layer.provide(base))
+      const layer = AppNodeBuilder.build(LayerNode.group([ToolOutput.node, FSUtil.node]), [
+        Global.node.replace(Global.layerWith({ data: tmp.path })),
+        FSUtil.node.replace(failing),
+      ])
+      return Effect.gen(function* () {
+        const output = yield* ToolOutput.Service
+        yield* output.transform((editor) => editor.configure({ maxLines: 2, maxBytes: 1_000 }))
+        const result = yield* output.truncate({ content: [{ type: "text", text: "one\ntwo\nthree" }] })
+        expect(result.content).toEqual([
+          { type: "text", text: "one\ntwo" },
+          { type: "text", text: "[showing lines 1-2 of 3; full output could not be saved: Storage is full]" },
+        ])
+      }).pipe(Effect.provide(layer))
+    }),
   )
 
   it.live("cuts at the byte limit, inside a line when it falls there", () =>

@@ -3,6 +3,7 @@ export * as SessionSearchBuild from "./search-build.js"
 import { Cause, Clock, Context, Effect, Exit, Latch, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Database } from "../database/database.js"
+import { StorageFailure } from "../database/storage-failure.js"
 import { SessionSearchIndex } from "./search-index.js"
 
 export interface Interface {
@@ -79,7 +80,9 @@ export const layer = Layer.effect(
         }
         stats.failures++
         if (stats.failures >= MAX_FAILURES) {
-          yield* retryOnBusy(SessionSearchIndex.fail(db, Cause.pretty(exit.cause)))
+          yield* retryOnBusy(
+            SessionSearchIndex.fail(db, StorageFailure.message(exit.cause) ?? Cause.pretty(exit.cause)),
+          )
           yield* Effect.logError("session search build failed", { cause: exit.cause })
           return "failed" as const
         }

@@ -1,3 +1,4 @@
+import { StorageFailure } from "@opencode/core/database/storage-failure"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
@@ -83,7 +84,11 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
           (target) =>
             updates.update(target).pipe(
               Effect.exit,
-              Effect.map((exit) => (Exit.isFailure(exit) ? [`${target}: ${Cause.pretty(exit.cause)}`] : [])),
+              Effect.map((exit) =>
+                Exit.isFailure(exit)
+                  ? [`${target}: ${StorageFailure.message(exit.cause) ?? Cause.pretty(exit.cause)}`]
+                  : [],
+              ),
             ),
           { concurrency: "unbounded" },
         ).pipe(Effect.map((results) => results.flat()))

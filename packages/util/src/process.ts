@@ -13,10 +13,30 @@ export class AppProcessError extends Schema.TaggedError<AppProcessError>()("AppP
 }) {
   override get message() {
     const detail =
-      this.stderr?.trim() || (this.cause instanceof Error ? this.cause.message : this.cause && String(this.cause))
+      this.stderr?.trim() ||
+      (fullDisk(this.cause)
+        ? "Storage is full"
+        : this.cause instanceof Error
+          ? this.cause.message
+          : this.cause && String(this.cause))
     const status = this.exitCode === undefined ? "" : ` (exit ${this.exitCode})`
     return `Command failed${status}: ${this.command}${detail ? `: ${detail}` : ""}`
   }
+}
+
+// A filesystem error as Node and Bun report one: the errno name is on `code`, possibly under a PlatformError's reason.
+function fullDisk(error: unknown) {
+  const seen = new Set<unknown>()
+  const stack: unknown[] = [error]
+  while (stack.length > 0 && seen.size < 64) {
+    const current = stack.pop()
+    if (typeof current !== "object" || current === null || seen.has(current)) continue
+    seen.add(current)
+    if ("code" in current && (current.code === "ENOSPC" || current.code === "EDQUOT")) return true
+    if ("reason" in current) stack.push(current.reason)
+    if ("cause" in current) stack.push(current.cause)
+  }
+  return false
 }
 
 export interface RunOptions {

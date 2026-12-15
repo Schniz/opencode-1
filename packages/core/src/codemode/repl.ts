@@ -7,6 +7,7 @@ import { and, eq, inArray, notExists, sql } from "drizzle-orm"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
+import { StorageFailure } from "../database/storage-failure.js"
 import type { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
@@ -1218,7 +1219,10 @@ export const make = Effect.gen(function* () {
                   )
                   return {
                     ok: false as const,
-                    error: { kind: "ExecutionFailure" as const, message: error.message },
+                    error: {
+                      kind: "ExecutionFailure" as const,
+                      message: StorageFailure.messageFromError(error) ?? error.message,
+                    },
                     toolCalls: [],
                   }
                 }),

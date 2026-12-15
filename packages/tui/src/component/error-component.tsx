@@ -7,6 +7,7 @@ import { useClipboard } from "../context/clipboard"
 import { useExit } from "../context/exit"
 import { useTuiApp } from "../context/runtime"
 import { describeOS, describeTerminal } from "../util/system"
+import { storageErrorMessage } from "../util/storage-error"
 
 export function ErrorComponent(props: { error: Error; reset: () => void; mode?: "dark" | "light" }) {
   const term = useTerminalDimensions()
@@ -42,7 +43,7 @@ export function ErrorComponent(props: { error: Error; reset: () => void; mode?: 
         success: "#7fd88f",
       }
 
-  const message = props.error.message || "An unknown error occurred."
+  const message = storageErrorMessage(props.error) ?? (props.error.message || "An unknown error occurred.")
   const stack = props.error.stack || "No stack trace available."
   const issueURL = buildIssueURL(message, stack, app.version)
 

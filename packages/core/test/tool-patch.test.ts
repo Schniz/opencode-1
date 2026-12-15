@@ -46,6 +46,7 @@ let denyAction: string | undefined
 let failRemoveTarget: string | undefined
 let failRemoveErrorTarget: string | undefined
 let failWriteTarget: string | undefined
+let failWriteFull = false
 let readsBeforeEditApproval = 0
 let editApproved = false
 let afterEditApproval = (): Effect.Effect<void> => Effect.void
@@ -82,6 +83,7 @@ const reset = () => {
   failRemoveTarget = undefined
   failRemoveErrorTarget = undefined
   failWriteTarget = undefined
+  failWriteFull = false
   readsBeforeEditApproval = 0
   editApproved = false
   afterEditApproval = () => Effect.void
@@ -119,7 +121,14 @@ const withTool = <A, E, R>(
             },
             write: (target, content) => {
               if (failWriteTarget && path.basename(target) === failWriteTarget)
-                return Effect.fail(new Environment.Failed({ path: target, cause: new Error("forced write failure") }))
+                return Effect.fail(
+                  new Environment.Failed({
+                    path: target,
+                    cause: failWriteFull
+                      ? Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+                      : new Error("forced write failure"),
+                  }),
+                )
               return files.write(target, content)
             },
           })),
@@ -840,6 +849,25 @@ describe("PatchTool", () => {
         })
         expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "old.txt"), "utf8"))).toBe("before\n")
         expect(yield* exists(path.join(directory, "new.txt"))).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("maps a full disk while writing to the storage message", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "old.txt"), "before\n"))
+        failWriteTarget = "new.txt"
+        failWriteFull = true
+        expect(
+          yield* executeTool(
+            registry,
+            call("*** Begin Patch\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n-before\n+after\n*** End Patch"),
+          ),
+        ).toEqual({
+          status: "error",
+          error: { type: "tool.execution", message: "Failed to write new.txt: Storage is full" },
+        })
       }),
     ),
   )

@@ -1,3 +1,4 @@
+import { StorageFailure } from "@opencode/core/database/storage-failure"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
@@ -25,7 +26,12 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
-              : Effect.fail(new ServiceUnavailableError({ message: Cause.pretty(cause), service: "location" })),
+              : Effect.fail(
+                  new ServiceUnavailableError({
+                    message: StorageFailure.message(cause) ?? Cause.pretty(cause),
+                    service: "location",
+                  }),
+                ),
           ),
         ),
       )

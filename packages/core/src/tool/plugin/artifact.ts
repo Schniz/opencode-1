@@ -7,6 +7,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
 import { Effect, Schema, Stream } from "effect"
 import { Artifact } from "../../artifact.js"
+import { StorageFailure } from "../../database/storage-failure.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
@@ -84,7 +85,8 @@ export const Plugin = {
 
     const flags = yield* Flag.Service
     const enabled = () => flags.current().artifacts.enabled
-    const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
+    const failure = (error: { readonly message: string }) =>
+      new ToolFailure({ message: StorageFailure.messageFromError(error) ?? error.message, error })
 
     // The given files, or a folder's, which are the whole artifact.
     const source = (

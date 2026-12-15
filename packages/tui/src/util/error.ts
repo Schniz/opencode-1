@@ -2,6 +2,12 @@ import { isRecord } from "./record"
 
 type ConfigIssue = { message: string; path: string[] }
 
+export const STORAGE_FULL_HINT = "Storage is full. Free up disk space and try again."
+
+export function formatStorageMessage(message: string) {
+  return message === "Storage is full" ? STORAGE_FULL_HINT : message
+}
+
 export function cliErrorMessage(input: unknown): string | undefined {
   if (input instanceof Error && isRecord(input.cause) && "body" in input.cause) {
     const formatted = cliErrorMessage(input.cause.body)
@@ -120,22 +126,22 @@ export function errorFormat(error: unknown): string {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) {
-    if (error.message) return error.message
-    if (error.name) return error.name
+    if (error.message) return formatStorageMessage(error.message)
+    if (error.name) return formatStorageMessage(error.name)
   }
 
   if (isRecord(error) && typeof error.message === "string" && error.message) {
-    return error.message
+    return formatStorageMessage(error.message)
   }
 
   if (isRecord(error) && isRecord(error.data) && typeof error.data.message === "string" && error.data.message) {
-    return error.data.message
+    return formatStorageMessage(error.data.message)
   }
 
   const text = String(error)
-  if (text && text !== "[object Object]") return text
+  if (text && text !== "[object Object]") return formatStorageMessage(text)
 
   const formatted = errorFormat(error)
-  if (formatted) return formatted
+  if (formatted) return formatStorageMessage(formatted)
   return "unknown error"
 }

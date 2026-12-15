@@ -1,7 +1,6 @@
 export * as StorageFailure from "./storage-failure.js"
 
 import { resultCode } from "#sqlite"
-import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
 import { Cause } from "effect"
 import { isSqlError, type SqlError } from "effect/sql/SqlError"
 
@@ -21,9 +20,50 @@ const messages = new Map([
 
 /** The readable message for the storage failure that failed an effect, if that is what failed it. */
 export function message(cause: Cause.Cause<unknown>) {
-  return sqlErrors(cause)
-    .map(fromSqlError)
+  return cause.reasons
+    .flatMap((reason) =>
+      Cause.isInterruptReason(reason) ? [] : [Cause.isFailReason(reason) ? reason.error : reason.defect],
+    )
+    .map(messageFromError)
     .find((found) => found !== undefined)
+}
+
+// ENOSPC is a full disk; EDQUOT is the same failure reported against a quota.
+const fullCodes = new Set(["ENOSPC", "EDQUOT"])
+
+/**
+ * The readable message for the storage failure an error holds, if that is what it holds: a SqlError's SQLite
+ * result, a filesystem error's `code`, or either under the wrappers errors accumulate (an `Effect.tryPromise`
+ * UnknownError, a PlatformError's reason, a drizzle query error's Cause, an AggregateError's errors). The walk
+ * stops at a node it has already seen and after a bounded number of nodes, so a cyclic chain terminates.
+ */
+export function messageFromError(error: unknown) {
+  return fromError(error, new Set())
+}
+
+function fromError(error: unknown, seen: Set<unknown>): string | undefined {
+  if (typeof error !== "object" || error === null || seen.has(error) || seen.size >= 64) return undefined
+  seen.add(error)
+  return (
+    (isSqlError(error) ? fromSqlError(error) : undefined) ??
+    ("code" in error && typeof error.code === "string" && fullCodes.has(error.code) ? "Storage is full" : undefined) ??
+    children(error)
+      .map((child) => fromError(child, seen))
+      .find((found) => found !== undefined)
+  )
+}
+
+// The next errors to inspect: a Cause's failures and defects, else the cause chain a wrapper carries.
+function children(error: object) {
+  if (Cause.isCause(error))
+    return error.reasons.flatMap((reason) =>
+      Cause.isInterruptReason(reason) ? [] : [Cause.isFailReason(reason) ? reason.error : reason.defect],
+    )
+  return [
+    ...("reason" in error ? [error.reason] : []),
+    ...("cause" in error ? [error.cause] : []),
+    ...(error instanceof AggregateError ? error.errors : []),
+  ]
 }
 
 /** The readable message for a SqlError the driver reported as a storage failure. */
@@ -31,15 +71,4 @@ export function fromSqlError(error: SqlError) {
   const code = resultCode(error.reason.cause)
   // An extended result code (SQLITE_IOERR_WRITE) keeps its primary code in the low byte.
   return code === undefined ? undefined : messages.get(code & 0xff)
-}
-
-// A failed transaction boundary is a SqlError; a failed query is a query error holding the Cause of its SqlError.
-function sqlErrors(cause: Cause.Cause<unknown>): SqlError[] {
-  return cause.reasons.flatMap((reason) => {
-    if (Cause.isInterruptReason(reason)) return []
-    const error = Cause.isFailReason(reason) ? reason.error : reason.defect
-    if (isSqlError(error)) return [error]
-    if (error instanceof EffectDrizzleQueryError && Cause.isCause(error.cause)) return sqlErrors(error.cause)
-    return []
-  })
 }

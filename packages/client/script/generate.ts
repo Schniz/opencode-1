@@ -141,6 +141,10 @@ await Effect.runPromise(
           module: "../../contract",
           api: "ClientApi",
           shapeModule: "../api/api.js",
+          unknownError: {
+            name: "UnknownError",
+            import: 'import { UnknownError } from "@opencode/protocol/errors"',
+          },
         }),
         fileURLToPath(new URL("../src/effect/generated", import.meta.url)),
       ),

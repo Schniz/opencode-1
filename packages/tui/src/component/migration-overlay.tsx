@@ -1,4 +1,4 @@
-import { ClientError } from "@opencode/client/promise"
+import { ClientError, isUnknownError } from "@opencode/client/promise"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useClient } from "../context/client"
 import { useTheme } from "../context/theme"
@@ -86,6 +86,7 @@ export function MigrationOverlay(props: { interval?: number }) {
 }
 
 function transient(error: unknown) {
+  if (isUnknownError(error)) return true
   if (!(error instanceof ClientError)) return false
   if (error.reason === "Transport") return true
   return error.reason === "UnexpectedStatus" && isRecord(error.cause) && Number(error.cause.status) >= 500

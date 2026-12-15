@@ -580,7 +580,9 @@ describe("HttpApiCodegen.generate", () => {
       endpoint.path.startsWith("/experimental/") ? "experimental" : undefined
 
     expect(() => compileContract(source, { namespace })).not.toThrow()
-    expect(() => compileContract(source, { namespace, aliases: new Set(["session.stats"]) })).toThrow("Client alias collision: session.stats")
+    expect(() => compileContract(source, { namespace, aliases: new Set(["session.stats"]) })).toThrow(
+      "Client alias collision: session.stats",
+    )
   })
 
   test("derives nested paths from OpenAPI operation IDs", () => {
@@ -1962,5 +1964,24 @@ describe("HttpApiCodegen.generate", () => {
     expect(output.files.find((file) => file.path === "session.ts")?.content).toContain(
       "new ClientError({ cause: error })",
     )
+  })
+
+  test("surfaces undeclared 5xx UnknownError bodies in imported Effect clients when configured", () => {
+    const output = emitEffectImported(
+      compileContract(api(HttpApiEndpoint.get("get", "/session", { success: Schema.String }))),
+      {
+        module: "@example/api",
+        api: "Api",
+        unknownError: {
+          name: "UnknownError",
+          import: 'import { UnknownError } from "@example/errors"',
+        },
+      },
+    )
+    const source = output.files.find((file) => file.path === "client.ts")?.content
+
+    expect(source).toContain('import { UnknownError } from "@example/errors"')
+    expect(source).toContain("mapClientFailure(")
+    expect(source).toContain("new UnknownError(unknown)")
   })
 })

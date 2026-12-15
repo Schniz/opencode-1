@@ -250,3 +250,35 @@ async fn a_reply_error_carries_the_status_and_the_body() {
     let error = client(&script).reply(call).await.unwrap_err().to_string();
     assert_eq!(error, format!("UnexpectedStatus: 500: {}…", "x".repeat(200)));
 }
+
+#[tokio::test]
+async fn unknown_error_bodies_decode_on_undeclared_5xx_statuses() {
+    let input = SessionGetInput { session_id: "ses_1".into() };
+    let script = Script::new(
+        500,
+        "application/json; charset=utf-8",
+        r#"{"_tag":"UnknownError","message":"Storage is full","ref":"err_1234abcd"}"#,
+    );
+    let error = client(&script).session_get(&input).await.unwrap_err();
+    let declared = error.declared().expect("declared UnknownError");
+    assert_eq!(
+        (declared.status, declared.tag.as_deref(), declared.message.as_deref()),
+        (500, Some("UnknownError"), Some("Storage is full"))
+    );
+    assert_eq!(declared.body["ref"], "err_1234abcd");
+    assert_eq!(error.reason(), "UnknownError");
+
+    // Other JSON bodies, empty bodies, and non-JSON bodies keep the status-only fallback.
+    let script = Script::new(500, "application/json", r#"{"message":"boom"}"#);
+    let error = client(&script).session_get(&input).await.unwrap_err();
+    assert!(matches!(error, Error::UnexpectedStatus { status: 500 }), "{error:?}");
+    let script = Script::new(500, "application/json", "");
+    let error = client(&script).session_get(&input).await.unwrap_err();
+    assert!(matches!(error, Error::UnexpectedStatus { status: 500 }), "{error:?}");
+    let script = Script::new(500, "text/plain", r#"{"_tag":"UnknownError","message":"Storage is full"}"#);
+    let error = client(&script).session_get(&input).await.unwrap_err();
+    assert!(matches!(error, Error::UnexpectedStatus { status: 500 }), "{error:?}");
+    let script = Script::new(418, "application/json", r#"{"_tag":"UnknownError","message":"missing"}"#);
+    let error = client(&script).session_get(&input).await.unwrap_err();
+    assert!(matches!(error, Error::UnexpectedStatus { status: 418 }), "{error:?}");
+}

@@ -356,6 +356,41 @@ test("client errors keep the reason and describe the failure in the message", as
   )
 })
 
+test("undeclared 5xx UnknownError bodies keep their tag, message and ref", async () => {
+  const body = { _tag: "UnknownError" as const, message: "Storage is full", ref: "err_1234abcd" }
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () => Response.json(body, { status: 500 }),
+  })
+  const error = await client.session.list().then(
+    () => undefined,
+    (cause: unknown) => cause,
+  )
+  expect(error).toBeInstanceOf(Error)
+  if (!(error instanceof Error)) throw error
+  expect(error.name).toBe("UnknownError")
+  expect(error.message).toBe("Storage is full")
+  expect(error).toMatchObject(body)
+
+  const other = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () => Response.json({ message: "boom" }, { status: 500 }),
+  })
+  await expect(other.session.list()).rejects.toMatchObject({
+    reason: "UnexpectedStatus",
+    message: "UnexpectedStatus: 500",
+  })
+
+  const html = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () => new Response("<html>", { status: 500, headers: { "content-type": "text/html" } }),
+  })
+  await expect(html.session.list()).rejects.toMatchObject({
+    reason: "UnexpectedStatus",
+    message: "UnexpectedStatus: 500",
+  })
+})
+
 test("project.update uses the global project contract", async () => {
   let request: Request | undefined
   const project = {

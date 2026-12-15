@@ -3,6 +3,7 @@ import { Effect, Stream, Schema } from "effect"
 import { Sse } from "effect/encoding"
 import { HttpClientError } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
+import { UnknownError } from "@opencode/protocol/errors"
 import { ClientApi } from "../../contract"
 import type {
   ServerInfoOutput,
@@ -412,6 +413,53 @@ const mapClientError = <E>(error: E) =>
     ? new ClientError({ cause: error })
     : error
 
+const undeclaredStatusResponse = (error: unknown) => {
+  if (!(error instanceof ClientError) || !HttpClientError.isHttpClientError(error.cause)) return undefined
+  const { reason, response } = error.cause
+  if (
+    reason._tag !== "DecodeError" ||
+    reason.description !== "undeclared status code" ||
+    response === undefined ||
+    response.status < 500
+  )
+    return undefined
+  return response
+}
+
+const unknownErrorBody = (body: unknown) => {
+  if (typeof body !== "object" || body === null) return undefined
+  const record = body as Record<string, unknown>
+  if (record._tag !== "UnknownError" || typeof record.message !== "string") return undefined
+  if (record.ref !== undefined && typeof record.ref !== "string") return undefined
+  return record.ref === undefined ? { message: record.message } : { message: record.message, ref: record.ref }
+}
+
+const mapClientFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.mapError((error: E): E | ClientError =>
+      HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+        ? new ClientError({ cause: error })
+        : error,
+    ),
+    Effect.catchIf(
+      (error): error is ClientError => undeclaredStatusResponse(error) !== undefined,
+      (error): Effect.Effect<never, ClientError | UnknownError> => {
+        const response = undeclaredStatusResponse(error)
+        if (response === undefined) return Effect.fail(error)
+        return response.json.pipe(
+          Effect.match({
+            onFailure: () => error,
+            onSuccess: (body) => {
+              const unknown = unknownErrorBody(body)
+              return unknown === undefined ? error : new UnknownError(unknown)
+            },
+          }),
+          Effect.flatMap((failure) => Effect.fail(failure)),
+        )
+      },
+    ),
+  )
+
 const preserveEffect =
   <A>() =>
   <Actual extends A, E, R>(
@@ -432,15 +480,13 @@ const preserveStream =
     stream
 
 const EndpointServerInfo = (raw: RawClient["server.server"]) => () =>
-  preserveEffect<ServerInfoOutput>()(raw["server.info"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<ServerInfoOutput>()(mapClientFailure(raw["server.info"]({})))
 
 const EndpointServerPair = (raw: RawClient["server.server"]) => () =>
-  preserveEffect<ServerPairOutput>()(raw["server.pair"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<ServerPairOutput>()(mapClientFailure(raw["server.pair"]({})))
 
 const EndpointServerConnect = (raw: RawClient["server.server"]) => (input: ServerConnectInput) =>
-  preserveEffect<ServerConnectOutput>()(
-    raw["server.connect"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ServerConnectOutput>()(mapClientFailure(raw["server.connect"]({ params: { code: input["code"] } })))
 
 const adaptGroupServer = (raw: RawClient["server.server"]) => ({
   info: EndpointServerInfo(raw),
@@ -450,11 +496,11 @@ const adaptGroupServer = (raw: RawClient["server.server"]) => ({
 
 const EndpointLocationGet = (raw: RawClient["server.location"]) => (input?: LocationGetInput) =>
   preserveEffect<LocationGetOutput>()(
-    raw["location.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["location.get"]({ query: { location: input?.["location"] } })),
   )
 
 const EndpointLocationReload = (raw: RawClient["server.location"]) => () =>
-  preserveEffect<LocationReloadOutput>()(raw["location.reload"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<LocationReloadOutput>()(mapClientFailure(raw["location.reload"]({})))
 
 const adaptGroupLocation = (raw: RawClient["server.location"]) => ({
   get: EndpointLocationGet(raw),
@@ -462,14 +508,12 @@ const adaptGroupLocation = (raw: RawClient["server.location"]) => ({
 })
 
 const EndpointAgentList = (raw: RawClient["server.agent"]) => (input?: AgentListInput) =>
-  preserveEffect<AgentListOutput>()(
-    raw["agent.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<AgentListOutput>()(mapClientFailure(raw["agent.list"]({ query: { location: input?.["location"] } })))
 
 const EndpointAgentGet = (raw: RawClient["server.agent"]) => (input: AgentGetInput) =>
   preserveEffect<AgentGetOutput>()(
-    raw["agent.get"]({ params: { agentID: input["agentID"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["agent.get"]({ params: { agentID: input["agentID"] }, query: { location: input["location"] } }),
     ),
   )
 
@@ -479,28 +523,24 @@ const adaptGroupAgent = (raw: RawClient["server.agent"]) => ({
 })
 
 const EndpointPluginList = (raw: RawClient["server.plugin"]) => (input?: PluginListInput) =>
-  preserveEffect<PluginListOutput>()(
-    raw["plugin.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<PluginListOutput>()(mapClientFailure(raw["plugin.list"]({ query: { location: input?.["location"] } })))
 
 const EndpointPluginGui = (raw: RawClient["server.plugin"]) => (input: PluginGuiInput) =>
   preserveEffect<PluginGuiOutput>()(
-    raw["plugin.gui"]({ query: { location: input["location"], id: input["id"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["plugin.gui"]({ query: { location: input["location"], id: input["id"] } })),
   )
 
 const EndpointPluginCheck = (raw: RawClient["server.plugin"]) => (input?: PluginCheckInput) =>
   preserveEffect<PluginCheckOutput>()(
-    raw["plugin.check"]({ query: { location: input?.["location"] }, payload: { target: input?.["target"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["plugin.check"]({ query: { location: input?.["location"] }, payload: { target: input?.["target"] } }),
     ),
   )
 
 const EndpointPluginUpdate = (raw: RawClient["server.plugin"]) => (input: PluginUpdateInput) =>
   preserveEffect<PluginUpdateOutput>()(
-    raw["plugin.update"]({ query: { location: input["location"] }, payload: { targets: input["targets"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["plugin.update"]({ query: { location: input["location"] }, payload: { targets: input["targets"] } }),
     ),
   )
 
@@ -513,325 +553,325 @@ const adaptGroupPlugin = (raw: RawClient["server.plugin"]) => ({
 
 const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: SessionListInput) =>
   preserveEffect<SessionListOutput>()(
-    raw["session.list"]({
-      query: {
-        limit: input?.["limit"],
-        order: input?.["order"],
-        search: input?.["search"],
-        parentID: input?.["parentID"],
-        archived: input?.["archived"],
-        directory: input?.["directory"],
-        project: input?.["project"],
-        subpath: input?.["subpath"],
-        cursor: input?.["cursor"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.list"]({
+        query: {
+          limit: input?.["limit"],
+          order: input?.["order"],
+          search: input?.["search"],
+          parentID: input?.["parentID"],
+          archived: input?.["archived"],
+          directory: input?.["directory"],
+          project: input?.["project"],
+          subpath: input?.["subpath"],
+          cursor: input?.["cursor"],
+        },
+      }),
+    ),
   )
 
 const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: SessionCreateInput) =>
   preserveEffect<SessionCreateOutput>()(
-    raw["session.create"]({
-      payload: {
-        id: input?.["id"],
-        parentID: input?.["parentID"],
-        title: input?.["title"],
-        agent: input?.["agent"],
-        model: input?.["model"],
-        location: input?.["location"],
-        metadata: input?.["metadata"],
-        permissions: input?.["permissions"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.create"]({
+        payload: {
+          id: input?.["id"],
+          parentID: input?.["parentID"],
+          title: input?.["title"],
+          agent: input?.["agent"],
+          model: input?.["model"],
+          location: input?.["location"],
+          metadata: input?.["metadata"],
+          permissions: input?.["permissions"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionActive = (raw: RawClient["server.session"]) => () =>
   preserveEffect<SessionActiveOutput>()(
-    raw["session.active"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["session.active"]({})).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionGet = (raw: RawClient["server.session"]) => (input: SessionGetInput) =>
   preserveEffect<SessionGetOutput>()(
-    raw["session.get"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["session.get"]({ params: { sessionID: input["sessionID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointSessionRemove = (raw: RawClient["server.session"]) => (input: SessionRemoveInput) =>
   preserveEffect<SessionRemoveOutput>()(
-    raw["session.remove"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["session.remove"]({ params: { sessionID: input["sessionID"] } })),
   )
 
 const EndpointSessionFork = (raw: RawClient["server.session"]) => (input: SessionForkInput) =>
   preserveEffect<SessionForkOutput>()(
-    raw["session.fork"]({ params: { sessionID: input["sessionID"] }, payload: { before: input["before"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.fork"]({ params: { sessionID: input["sessionID"] }, payload: { before: input["before"] } }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionSwitchAgent = (raw: RawClient["server.session"]) => (input: SessionSwitchAgentInput) =>
   preserveEffect<SessionSwitchAgentOutput>()(
-    raw["session.switchAgent"]({ params: { sessionID: input["sessionID"] }, payload: { agent: input["agent"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["session.switchAgent"]({ params: { sessionID: input["sessionID"] }, payload: { agent: input["agent"] } }),
     ),
   )
 
 const EndpointSessionSwitchModel = (raw: RawClient["server.session"]) => (input: SessionSwitchModelInput) =>
   preserveEffect<SessionSwitchModelOutput>()(
-    raw["session.switchModel"]({ params: { sessionID: input["sessionID"] }, payload: { model: input["model"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["session.switchModel"]({ params: { sessionID: input["sessionID"] }, payload: { model: input["model"] } }),
     ),
   )
 
 const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: SessionUpdateInput) =>
   preserveEffect<SessionUpdateOutput>()(
-    raw["session.update"]({
-      params: { sessionID: input["sessionID"] },
-      payload: {
-        title: input["title"],
-        metadata: input["metadata"],
-        permissions: input["permissions"],
-        archived: input["archived"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.update"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          title: input["title"],
+          metadata: input["metadata"],
+          permissions: input["permissions"],
+          archived: input["archived"],
+        },
+      }),
+    ),
   )
 
 const EndpointSessionMove = (raw: RawClient["server.session"]) => (input: SessionMoveInput) =>
   preserveEffect<SessionMoveOutput>()(
-    raw["session.move"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { directory: input["directory"], delivery: input["delivery"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.move"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { directory: input["directory"], delivery: input["delivery"] },
+      }),
+    ),
   )
 
 const EndpointSessionPrompt = (raw: RawClient["server.session"]) => (input: SessionPromptInput) =>
   preserveEffect<SessionPromptOutput>()(
-    raw["session.prompt"]({
-      params: { sessionID: input["sessionID"] },
-      payload: {
-        id: input["id"],
-        text: input["text"],
-        files: input["files"],
-        agents: input["agents"],
-        skills: input["skills"],
-        metadata: input["metadata"],
-        delivery: input["delivery"],
-        resume: input["resume"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.prompt"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          id: input["id"],
+          text: input["text"],
+          files: input["files"],
+          agents: input["agents"],
+          skills: input["skills"],
+          metadata: input["metadata"],
+          delivery: input["delivery"],
+          resume: input["resume"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionCommand = (raw: RawClient["server.session"]) => (input: SessionCommandInput) =>
   preserveEffect<SessionCommandOutput>()(
-    raw["session.command"]({
-      params: { sessionID: input["sessionID"] },
-      payload: {
-        name: input["name"],
-        text: input["text"],
-        files: input["files"],
-        agents: input["agents"],
-        skills: input["skills"],
-        delivery: input["delivery"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.command"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          name: input["name"],
+          text: input["text"],
+          files: input["files"],
+          agents: input["agents"],
+          skills: input["skills"],
+          delivery: input["delivery"],
+        },
+      }),
+    ),
   )
 
 const EndpointSessionSynthetic = (raw: RawClient["server.session"]) => (input: SessionSyntheticInput) =>
   preserveEffect<SessionSyntheticOutput>()(
-    raw["session.synthetic"]({
-      params: { sessionID: input["sessionID"] },
-      payload: {
-        id: input["id"],
-        text: input["text"],
-        description: input["description"],
-        metadata: input["metadata"],
-        delivery: input["delivery"],
-        resume: input["resume"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.synthetic"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          id: input["id"],
+          text: input["text"],
+          description: input["description"],
+          metadata: input["metadata"],
+          delivery: input["delivery"],
+          resume: input["resume"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionShell = (raw: RawClient["server.session"]) => (input: SessionShellInput) =>
   preserveEffect<SessionShellOutput>()(
-    raw["session.shell"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { id: input["id"], command: input["command"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.shell"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], command: input["command"] },
+      }),
+    ),
   )
 
 const EndpointSessionCompact = (raw: RawClient["server.session"]) => (input: SessionCompactInput) =>
   preserveEffect<SessionCompactOutput>()(
-    raw["session.compact"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { id: input["id"], delivery: input["delivery"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.compact"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], delivery: input["delivery"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionRevertStage = (raw: RawClient["server.session"]) => (input: SessionRevertStageInput) =>
   preserveEffect<SessionRevertStageOutput>()(
-    raw["session.revert.stage"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { messageID: input["messageID"], files: input["files"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.revert.stage"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { messageID: input["messageID"], files: input["files"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionRevertClear = (raw: RawClient["server.session"]) => (input: SessionRevertClearInput) =>
   preserveEffect<SessionRevertClearOutput>()(
-    raw["session.revert.clear"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["session.revert.clear"]({ params: { sessionID: input["sessionID"] } })),
   )
 
 const EndpointSessionRevertCommit = (raw: RawClient["server.session"]) => (input: SessionRevertCommitInput) =>
   preserveEffect<SessionRevertCommitOutput>()(
-    raw["session.revert.commit"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["session.revert.commit"]({ params: { sessionID: input["sessionID"] } })),
   )
 
 const EndpointSessionContext = (raw: RawClient["server.session"]) => (input: SessionContextInput) =>
   preserveEffect<SessionContextOutput>()(
-    raw["session.context"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["session.context"]({ params: { sessionID: input["sessionID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointSessionDiff = (raw: RawClient["server.session"]) => (input: SessionDiffInput) =>
   preserveEffect<SessionDiffOutput>()(
-    raw["session.diff"]({
-      params: { sessionID: input["sessionID"] },
-      query: { from: input["from"], to: input["to"], context: input["context"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.diff"]({
+        params: { sessionID: input["sessionID"] },
+        query: { from: input["from"], to: input["to"], context: input["context"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionInboxList = (raw: RawClient["server.session"]) => (input: SessionInboxListInput) =>
   preserveEffect<SessionInboxListOutput>()(
-    raw["session.inbox.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["session.inbox.list"]({ params: { sessionID: input["sessionID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointSessionInboxCancel = (raw: RawClient["server.session"]) => (input: SessionInboxCancelInput) =>
   preserveEffect<SessionInboxCancelOutput>()(
-    raw["session.inbox.cancel"]({ params: { sessionID: input["sessionID"], inboxID: input["inboxID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["session.inbox.cancel"]({ params: { sessionID: input["sessionID"], inboxID: input["inboxID"] } }),
     ),
   )
 
 const EndpointSessionInboxUpdate = (raw: RawClient["server.session"]) => (input: SessionInboxUpdateInput) =>
   preserveEffect<SessionInboxUpdateOutput>()(
-    raw["session.inbox.update"]({
-      params: { sessionID: input["sessionID"], inboxID: input["inboxID"] },
-      payload: { delivery: input["delivery"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.inbox.update"]({
+        params: { sessionID: input["sessionID"], inboxID: input["inboxID"] },
+        payload: { delivery: input["delivery"] },
+      }),
+    ),
   )
 
 const EndpointSessionGenerate = (raw: RawClient["server.session"]) => (input: SessionGenerateInput) =>
   preserveEffect<SessionGenerateOutput>()(
-    raw["session.generate"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.generate"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionInterrupt = (raw: RawClient["server.session"]) => (input: SessionInterruptInput) =>
   preserveEffect<SessionInterruptOutput>()(
-    raw["session.interrupt"]({ params: { sessionID: input["sessionID"] }, query: { resume: input["resume"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["session.interrupt"]({ params: { sessionID: input["sessionID"] }, query: { resume: input["resume"] } }),
     ),
   )
 
 const EndpointSessionBackground = (raw: RawClient["server.session"]) => (input: SessionBackgroundInput) =>
   preserveEffect<SessionBackgroundOutput>()(
-    raw["session.background"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["session.background"]({ params: { sessionID: input["sessionID"] } })),
   )
 
 const EndpointSessionMessageGet = (raw: RawClient["server.session"]) => (input: SessionMessageGetInput) =>
   preserveEffect<SessionMessageGetOutput>()(
-    raw["session.message"]({ params: { sessionID: input["sessionID"], messageID: input["messageID"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.message"]({ params: { sessionID: input["sessionID"], messageID: input["messageID"] } }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionFormList = (raw: RawClient["server.session"]) => (input: SessionFormListInput) =>
   preserveEffect<SessionFormListOutput>()(
-    raw["session.form.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["session.form.list"]({ params: { sessionID: input["sessionID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointSessionFormCreate = (raw: RawClient["server.session"]) => (input: SessionFormCreateInput) =>
   preserveEffect<SessionFormCreateOutput>()(
-    raw["session.form.create"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { id: input["id"], title: input["title"], metadata: input["metadata"], fields: input["fields"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.form.create"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], title: input["title"], metadata: input["metadata"], fields: input["fields"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionFormGet = (raw: RawClient["server.session"]) => (input: SessionFormGetInput) =>
   preserveEffect<SessionFormGetOutput>()(
-    raw["session.form.get"]({ params: { sessionID: input["sessionID"], formID: input["formID"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.form.get"]({ params: { sessionID: input["sessionID"], formID: input["formID"] } }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointSessionFormReply = (raw: RawClient["server.session"]) => (input: SessionFormReplyInput) =>
   preserveEffect<SessionFormReplyOutput>()(
-    raw["session.form.reply"]({
-      params: { sessionID: input["sessionID"], formID: input["formID"] },
-      payload: { answer: input["answer"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.form.reply"]({
+        params: { sessionID: input["sessionID"], formID: input["formID"] },
+        payload: { answer: input["answer"] },
+      }),
+    ),
   )
 
 const EndpointSessionFormCancel = (raw: RawClient["server.session"]) => (input: SessionFormCancelInput) =>
   preserveEffect<SessionFormCancelOutput>()(
-    raw["session.form.cancel"]({
-      params: { sessionID: input["sessionID"], formID: input["formID"] },
-      query: { message: input["message"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.form.cancel"]({
+        params: { sessionID: input["sessionID"], formID: input["formID"] },
+        query: { message: input["message"] },
+      }),
+    ),
   )
 
 const EndpointSessionEnvironment = (raw: RawClient["server.session"]) => (input: SessionEnvironmentInput) =>
   preserveEffect<SessionEnvironmentOutput>()(
-    raw["session.environment"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { variables: input["variables"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.environment"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { variables: input["variables"] },
+      }),
+    ),
   )
 
 const EndpointSessionView = (raw: RawClient["server.session"]) => (input: SessionViewInput) =>
   preserveEffect<SessionViewOutput>()(
-    raw["session.view"]({ params: { sessionID: input["sessionID"] }, payload: { idle: input["idle"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["session.view"]({ params: { sessionID: input["sessionID"] }, payload: { idle: input["idle"] } }),
     ),
   )
 
@@ -881,99 +921,97 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
 const EndpointExperimentalSessionStats =
   (raw: RawClient["server.session"]) => (input?: ExperimentalSessionStatsInput) =>
     preserveEffect<ExperimentalSessionStatsOutput>()(
-      raw["session.stats"]({
-        query: {
-          from: input?.["from"],
-          to: input?.["to"],
-          project: input?.["project"],
-          timezone: input?.["timezone"],
-          tools: input?.["tools"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["session.stats"]({
+          query: {
+            from: input?.["from"],
+            to: input?.["to"],
+            project: input?.["project"],
+            timezone: input?.["timezone"],
+            tools: input?.["tools"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSessionImport =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionImportInput) =>
     preserveEffect<ExperimentalSessionImportOutput>()(
-      raw["session.import"]({
-        payload: { info: input["info"], messages: input["messages"], location: input["location"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["session.import"]({
+          payload: { info: input["info"], messages: input["messages"], location: input["location"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSessionExport =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionExportInput) =>
     preserveEffect<ExperimentalSessionExportOutput>()(
-      raw["session.export"]({ params: { sessionID: input["sessionID"] }, query: { sanitize: input["sanitize"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["session.export"]({ params: { sessionID: input["sessionID"] }, query: { sanitize: input["sanitize"] } }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
-    raw["session.skill"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { id: input["id"], resume: input["resume"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.skill"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], resume: input["resume"] },
+      }),
+    ),
   )
 
 const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (input: ExperimentalSessionWaitInput) =>
   preserveEffect<ExperimentalSessionWaitOutput>()(
-    raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["session.wait"]({ params: { sessionID: input["sessionID"] } })),
   )
 
 const EndpointExperimentalSessionContextUsage =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionContextUsageInput) =>
     preserveEffect<ExperimentalSessionContextUsageOutput>()(
-      raw["session.contextUsage"]({
-        params: { sessionID: input["sessionID"] },
-        query: { topItems: input["topItems"], includeText: input["includeText"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["session.contextUsage"]({
+          params: { sessionID: input["sessionID"] },
+          query: { topItems: input["topItems"], includeText: input["includeText"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSessionContextRaw =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionContextRawInput) =>
     preserveEffect<ExperimentalSessionContextRawOutput>()(
-      raw["session.contextRaw"]({
-        params: { sessionID: input["sessionID"] },
-        query: { includePrompt: input["includePrompt"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["session.contextRaw"]({
+          params: { sessionID: input["sessionID"] },
+          query: { includePrompt: input["includePrompt"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSessionAsset = (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetInput) =>
   preserveEffect<ExperimentalSessionAssetOutput>()(
-    raw["session.asset"]({
-      params: { sessionID: input["sessionID"] },
-      query: {
-        type: input["type"],
-        order: input["order"],
-        counts: input["counts"],
-        source: input["source"],
-        messageID: input["messageID"],
-        distinct: input["distinct"],
-        limit: input["limit"],
-        cursor: input["cursor"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.asset"]({
+        params: { sessionID: input["sessionID"] },
+        query: {
+          type: input["type"],
+          order: input["order"],
+          counts: input["counts"],
+          source: input["source"],
+          messageID: input["messageID"],
+          distinct: input["distinct"],
+          limit: input["limit"],
+          cursor: input["cursor"],
+        },
+      }),
+    ),
   )
 
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
-      raw["session.instructions.entry.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["session.instructions.entry.list"]({ params: { sessionID: input["sessionID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -981,30 +1019,31 @@ const EndpointExperimentalSessionInstructionsEntryList =
 const EndpointExperimentalSessionInstructionsEntryPut =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryPutInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryPutOutput>()(
-      raw["session.instructions.entry.put"]({
-        params: { sessionID: input["sessionID"], key: input["key"] },
-        payload: { value: input["value"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["session.instructions.entry.put"]({
+          params: { sessionID: input["sessionID"], key: input["key"] },
+          payload: { value: input["value"] },
+        }),
+      ),
     )
 
 const EndpointExperimentalSessionInstructionsEntryRemove =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryRemoveInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryRemoveOutput>()(
-      raw["session.instructions.entry.remove"]({ params: { sessionID: input["sessionID"], key: input["key"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(
+        raw["session.instructions.entry.remove"]({ params: { sessionID: input["sessionID"], key: input["key"] } }),
       ),
     )
 
 const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (input: ExperimentalSessionLogInput) =>
   preserveStream<ExperimentalSessionLogOutput>()(
     Stream.unwrap(
-      raw["session.log"]({
-        params: { sessionID: input["sessionID"] },
-        query: { after: input["after"], follow: input["follow"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
-      ),
+      mapClientFailure(
+        raw["session.log"]({
+          params: { sessionID: input["sessionID"] },
+          query: { after: input["after"], follow: input["follow"] },
+        }),
+      ).pipe(Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError)))),
     ),
   )
 
@@ -1029,24 +1068,24 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
 
 const EndpointMessageList = (raw: RawClient["server.message"]) => (input: MessageListInput) =>
   preserveEffect<MessageListOutput>()(
-    raw["session.messages"]({
-      params: { sessionID: input["sessionID"] },
-      query: { limit: input["limit"], order: input["order"], cursor: input["cursor"], type: input["type"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.messages"]({
+        params: { sessionID: input["sessionID"] },
+        query: { limit: input["limit"], order: input["order"], cursor: input["cursor"], type: input["type"] },
+      }),
+    ),
   )
 
 const adaptGroupMessage = (raw: RawClient["server.message"]) => ({ list: EndpointMessageList(raw) })
 
 const EndpointModelList = (raw: RawClient["server.model"]) => (input?: ModelListInput) =>
   preserveEffect<ModelListOutput>()(
-    raw["model.list"]({ query: { location: input?.["location"], types: input?.["types"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["model.list"]({ query: { location: input?.["location"], types: input?.["types"] } })),
   )
 
 const EndpointModelDefault = (raw: RawClient["server.model"]) => (input?: ModelDefaultInput) =>
   preserveEffect<ModelDefaultOutput>()(
-    raw["model.default"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["model.default"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupModel = (raw: RawClient["server.model"]) => ({
@@ -1057,8 +1096,7 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
 const EndpointExperimentalGenerateText =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
     preserveEffect<ExperimentalGenerateTextOutput>()(
-      raw["generate.text"]({ payload: { prompt: input["prompt"], model: input["model"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["generate.text"]({ payload: { prompt: input["prompt"], model: input["model"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1066,74 +1104,77 @@ const EndpointExperimentalGenerateText =
 const EndpointExperimentalGenerateImage =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateImageInput) =>
     preserveEffect<ExperimentalGenerateImageOutput>()(
-      raw["generate.image"]({
-        payload: {
-          model: input["model"],
-          prompt: input["prompt"],
-          images: input["images"],
-          n: input["n"],
-          aspect: input["aspect"],
-          resolution: input["resolution"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["generate.image"]({
+          payload: {
+            model: input["model"],
+            prompt: input["prompt"],
+            images: input["images"],
+            n: input["n"],
+            aspect: input["aspect"],
+            resolution: input["resolution"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalGenerateSpeech =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateSpeechInput) =>
     preserveEffect<ExperimentalGenerateSpeechOutput>()(
-      raw["generate.speech"]({
-        payload: {
-          model: input["model"],
-          text: input["text"],
-          voice: input["voice"],
-          format: input["format"],
-          speed: input["speed"],
-          language: input["language"],
-          instructions: input["instructions"],
-        },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["generate.speech"]({
+          payload: {
+            model: input["model"],
+            text: input["text"],
+            voice: input["voice"],
+            format: input["format"],
+            speed: input["speed"],
+            language: input["language"],
+            instructions: input["instructions"],
+          },
+        }),
+      ),
     )
 
 const EndpointExperimentalGenerateTranscription =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
     preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
-      raw["generate.transcription"]({
-        payload: { model: input["model"], audio: input["audio"], language: input["language"], prompt: input["prompt"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["generate.transcription"]({
+          payload: {
+            model: input["model"],
+            audio: input["audio"],
+            language: input["language"],
+            prompt: input["prompt"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalGenerateVideoCreate =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateVideoCreateInput) =>
     preserveEffect<ExperimentalGenerateVideoCreateOutput>()(
-      raw["generate.video.create"]({
-        payload: {
-          model: input["model"],
-          prompt: input["prompt"],
-          start: input["start"],
-          end: input["end"],
-          references: input["references"],
-          duration: input["duration"],
-          aspect: input["aspect"],
-          resolution: input["resolution"],
-          sound: input["sound"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["generate.video.create"]({
+          payload: {
+            model: input["model"],
+            prompt: input["prompt"],
+            start: input["start"],
+            end: input["end"],
+            references: input["references"],
+            duration: input["duration"],
+            aspect: input["aspect"],
+            resolution: input["resolution"],
+            sound: input["sound"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalGenerateVideoGet =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateVideoGetInput) =>
     preserveEffect<ExperimentalGenerateVideoGetOutput>()(
-      raw["generate.video.get"]({ params: { id: input["id"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["generate.video.get"]({ params: { id: input["id"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1141,12 +1182,11 @@ const EndpointExperimentalGenerateVideoGet =
 const EndpointExperimentalGenerateDecisions =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateDecisionsInput) =>
     preserveEffect<ExperimentalGenerateDecisionsOutput>()(
-      raw["generate.decisions"]({
-        payload: { model: input["model"], input: input["input"], questions: input["questions"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["generate.decisions"]({
+          payload: { model: input["model"], input: input["input"], questions: input["questions"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
@@ -1160,20 +1200,16 @@ const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
 
 const EndpointExperimentalVoiceModels = (raw: RawClient["server.voice"]) => () =>
   preserveEffect<ExperimentalVoiceModelsOutput>()(
-    raw["voice.models"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["voice.models"]({})).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalVoiceSession = (raw: RawClient["server.voice"]) => (input: ExperimentalVoiceSessionInput) =>
   preserveEffect<ExperimentalVoiceSessionOutput>()(
-    raw["voice.session"]({
-      payload: { model: input["model"], session: input["session"], transport: input["transport"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["voice.session"]({
+        payload: { model: input["model"], session: input["session"], transport: input["transport"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const adaptGroupExperimentalVoice = (raw: RawClient["server.voice"]) => ({
@@ -1183,13 +1219,13 @@ const adaptGroupExperimentalVoice = (raw: RawClient["server.voice"]) => ({
 
 const EndpointProviderList = (raw: RawClient["server.provider"]) => (input?: ProviderListInput) =>
   preserveEffect<ProviderListOutput>()(
-    raw["provider.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["provider.list"]({ query: { location: input?.["location"] } })),
   )
 
 const EndpointProviderGet = (raw: RawClient["server.provider"]) => (input: ProviderGetInput) =>
   preserveEffect<ProviderGetOutput>()(
-    raw["provider.get"]({ params: { providerID: input["providerID"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["provider.get"]({ params: { providerID: input["providerID"] }, query: { location: input["location"] } }),
     ),
   )
 
@@ -1200,98 +1236,118 @@ const adaptGroupProvider = (raw: RawClient["server.provider"]) => ({
 
 const EndpointIntegrationList = (raw: RawClient["server.integration"]) => (input?: IntegrationListInput) =>
   preserveEffect<IntegrationListOutput>()(
-    raw["integration.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["integration.list"]({ query: { location: input?.["location"] } })),
   )
 
 const EndpointIntegrationGet = (raw: RawClient["server.integration"]) => (input: IntegrationGetInput) =>
   preserveEffect<IntegrationGetOutput>()(
-    raw["integration.get"]({
-      params: { integrationID: input["integrationID"] },
-      query: { location: input["location"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["integration.get"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+      }),
+    ),
   )
 
 const EndpointIntegrationConnectKey = (raw: RawClient["server.integration"]) => (input: IntegrationConnectKeyInput) =>
   preserveEffect<IntegrationConnectKeyOutput>()(
-    raw["integration.connect.key"]({
-      params: { integrationID: input["integrationID"] },
-      query: { location: input["location"] },
-      payload: { key: input["key"], answer: input["answer"], label: input["label"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["integration.connect.key"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+        payload: { key: input["key"], answer: input["answer"], label: input["label"] },
+      }),
+    ),
   )
 
 const EndpointIntegrationConnectExternal =
   (raw: RawClient["server.integration"]) => (input: IntegrationConnectExternalInput) =>
     preserveEffect<IntegrationConnectExternalOutput>()(
-      raw["integration.connect.external"]({
-        params: { integrationID: input["integrationID"] },
-        query: { location: input["location"] },
-        payload: { methodID: input["methodID"], answer: input["answer"], label: input["label"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.connect.external"]({
+          params: { integrationID: input["integrationID"] },
+          query: { location: input["location"] },
+          payload: { methodID: input["methodID"], answer: input["answer"], label: input["label"] },
+        }),
+      ),
     )
 
 const EndpointIntegrationOauthConnect =
   (raw: RawClient["server.integration"]) => (input: IntegrationOauthConnectInput) =>
     preserveEffect<IntegrationOauthConnectOutput>()(
-      raw["integration.oauth.connect"]({
-        params: { integrationID: input["integrationID"] },
-        query: { location: input["location"] },
-        payload: { methodID: input["methodID"], answer: input["answer"], label: input["label"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.oauth.connect"]({
+          params: { integrationID: input["integrationID"] },
+          query: { location: input["location"] },
+          payload: { methodID: input["methodID"], answer: input["answer"], label: input["label"] },
+        }),
+      ),
     )
 
 const EndpointIntegrationOauthStatus = (raw: RawClient["server.integration"]) => (input: IntegrationOauthStatusInput) =>
   preserveEffect<IntegrationOauthStatusOutput>()(
-    raw["integration.oauth.status"]({
-      params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
-      query: { location: input["location"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["integration.oauth.status"]({
+        params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
+        query: { location: input["location"] },
+      }),
+    ),
   )
 
 const EndpointIntegrationOauthComplete =
   (raw: RawClient["server.integration"]) => (input: IntegrationOauthCompleteInput) =>
     preserveEffect<IntegrationOauthCompleteOutput>()(
-      raw["integration.oauth.complete"]({
-        params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
-        query: { location: input["location"] },
-        payload: { code: input["code"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.oauth.complete"]({
+          params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
+          query: { location: input["location"] },
+          payload: { code: input["code"] },
+        }),
+      ),
     )
 
 const EndpointIntegrationOauthCancel = (raw: RawClient["server.integration"]) => (input: IntegrationOauthCancelInput) =>
   preserveEffect<IntegrationOauthCancelOutput>()(
-    raw["integration.oauth.cancel"]({
-      params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
-      query: { location: input["location"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["integration.oauth.cancel"]({
+        params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
+        query: { location: input["location"] },
+      }),
+    ),
   )
 
 const EndpointIntegrationCommandConnect =
   (raw: RawClient["server.integration"]) => (input: IntegrationCommandConnectInput) =>
     preserveEffect<IntegrationCommandConnectOutput>()(
-      raw["integration.command.connect"]({
-        params: { integrationID: input["integrationID"] },
-        query: { location: input["location"] },
-        payload: { methodID: input["methodID"], label: input["label"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.command.connect"]({
+          params: { integrationID: input["integrationID"] },
+          query: { location: input["location"] },
+          payload: { methodID: input["methodID"], label: input["label"] },
+        }),
+      ),
     )
 
 const EndpointIntegrationCommandStatus =
   (raw: RawClient["server.integration"]) => (input: IntegrationCommandStatusInput) =>
     preserveEffect<IntegrationCommandStatusOutput>()(
-      raw["integration.command.status"]({
-        params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
-        query: { location: input["location"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.command.status"]({
+          params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
+          query: { location: input["location"] },
+        }),
+      ),
     )
 
 const EndpointIntegrationCommandCancel =
   (raw: RawClient["server.integration"]) => (input: IntegrationCommandCancelInput) =>
     preserveEffect<IntegrationCommandCancelOutput>()(
-      raw["integration.command.cancel"]({
-        params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
-        query: { location: input["location"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["integration.command.cancel"]({
+          params: { integrationID: input["integrationID"], attemptID: input["attemptID"] },
+          query: { location: input["location"] },
+        }),
+      ),
     )
 
 const adaptGroupIntegration = (raw: RawClient["server.integration"]) => ({
@@ -1314,8 +1370,8 @@ const adaptGroupIntegration = (raw: RawClient["server.integration"]) => ({
 const EndpointExperimentalIntegrationWellknownAdd =
   (raw: RawClient["server.integration"]) => (input: ExperimentalIntegrationWellknownAddInput) =>
     preserveEffect<ExperimentalIntegrationWellknownAddOutput>()(
-      raw["integration.wellknown.add"]({ query: { location: input["location"] }, payload: { url: input["url"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(
+        raw["integration.wellknown.add"]({ query: { location: input["location"] }, payload: { url: input["url"] } }),
       ),
     )
 
@@ -1324,13 +1380,11 @@ const adaptGroupExperimentalIntegration = (raw: RawClient["server.integration"])
 })
 
 const EndpointMcpList = (raw: RawClient["server.mcp"]) => (input?: McpListInput) =>
-  preserveEffect<McpListOutput>()(
-    raw["mcp.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<McpListOutput>()(mapClientFailure(raw["mcp.list"]({ query: { location: input?.["location"] } })))
 
 const EndpointMcpResourceCatalog = (raw: RawClient["server.mcp"]) => (input?: McpResourceCatalogInput) =>
   preserveEffect<McpResourceCatalogOutput>()(
-    raw["mcp.resource.catalog"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["mcp.resource.catalog"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupMcp = (raw: RawClient["server.mcp"]) => ({
@@ -1340,58 +1394,66 @@ const adaptGroupMcp = (raw: RawClient["server.mcp"]) => ({
 
 const EndpointExperimentalMcpAdd = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAddInput) =>
   preserveEffect<ExperimentalMcpAddOutput>()(
-    raw["mcp.add"]({
-      params: { server: input["server"] },
-      query: { location: input["location"] },
-      payload: { config: input["config"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["mcp.add"]({
+        params: { server: input["server"] },
+        query: { location: input["location"] },
+        payload: { config: input["config"] },
+      }),
+    ),
   )
 
 const EndpointExperimentalMcpRemove = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpRemoveInput) =>
   preserveEffect<ExperimentalMcpRemoveOutput>()(
-    raw["mcp.remove"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["mcp.remove"]({ params: { server: input["server"] }, query: { location: input["location"] } }),
     ),
   )
 
 const EndpointExperimentalMcpConnect = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpConnectInput) =>
   preserveEffect<ExperimentalMcpConnectOutput>()(
-    raw["mcp.connect"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["mcp.connect"]({ params: { server: input["server"] }, query: { location: input["location"] } }),
     ),
   )
 
 const EndpointExperimentalMcpDisconnect = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpDisconnectInput) =>
   preserveEffect<ExperimentalMcpDisconnectOutput>()(
-    raw["mcp.disconnect"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(
+      raw["mcp.disconnect"]({ params: { server: input["server"] }, query: { location: input["location"] } }),
     ),
   )
 
 const EndpointExperimentalMcpAppResource = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAppResourceInput) =>
   preserveEffect<ExperimentalMcpAppResourceOutput>()(
-    raw["mcp.app.resource"]({
-      params: { server: input["server"] },
-      query: { location: input["location"] },
-      payload: { sessionID: input["sessionID"], uri: input["uri"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["mcp.app.resource"]({
+        params: { server: input["server"] },
+        query: { location: input["location"] },
+        payload: { sessionID: input["sessionID"], uri: input["uri"] },
+      }),
+    ),
   )
 
 const EndpointExperimentalMcpAppCall = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAppCallInput) =>
   preserveEffect<ExperimentalMcpAppCallOutput>()(
-    raw["mcp.app.call"]({
-      params: { server: input["server"] },
-      query: { location: input["location"] },
-      payload: { sessionID: input["sessionID"], name: input["name"], arguments: input["arguments"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["mcp.app.call"]({
+        params: { server: input["server"] },
+        query: { location: input["location"] },
+        payload: { sessionID: input["sessionID"], name: input["name"], arguments: input["arguments"] },
+      }),
+    ),
   )
 
 const EndpointExperimentalMcpClientToken = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpClientTokenInput) =>
   preserveEffect<ExperimentalMcpClientTokenOutput>()(
-    raw["mcp.clientToken"]({
-      query: { location: input["location"], name: input["name"] },
-      headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["mcp.clientToken"]({
+        query: { location: input["location"], name: input["name"] },
+        headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+      }),
+    ),
   )
 
 const adaptGroupExperimentalMcp = (raw: RawClient["server.mcp"]) => ({
@@ -1405,46 +1467,39 @@ const adaptGroupExperimentalMcp = (raw: RawClient["server.mcp"]) => ({
 
 const EndpointCredentialList = (raw: RawClient["server.credential"]) => () =>
   preserveEffect<CredentialListOutput>()(
-    raw["credential.list"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["credential.list"]({})).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointCredentialCreate = (raw: RawClient["server.credential"]) => (input: CredentialCreateInput) =>
   preserveEffect<CredentialCreateOutput>()(
-    raw["credential.create"]({
-      payload: {
-        id: input["id"],
-        integrationID: input["integrationID"],
-        label: input["label"],
-        value: input["value"],
-        activate: input["activate"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["credential.create"]({
+        payload: {
+          id: input["id"],
+          integrationID: input["integrationID"],
+          label: input["label"],
+          value: input["value"],
+          activate: input["activate"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointCredentialUpdate = (raw: RawClient["server.credential"]) => (input: CredentialUpdateInput) =>
   preserveEffect<CredentialUpdateOutput>()(
-    raw["credential.update"]({
-      params: { credentialID: input["credentialID"] },
-      payload: { label: input["label"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["credential.update"]({ params: { credentialID: input["credentialID"] }, payload: { label: input["label"] } }),
+    ),
   )
 
 const EndpointCredentialActivate = (raw: RawClient["server.credential"]) => (input: CredentialActivateInput) =>
   preserveEffect<CredentialActivateOutput>()(
-    raw["credential.activate"]({ params: { credentialID: input["credentialID"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["credential.activate"]({ params: { credentialID: input["credentialID"] } })),
   )
 
 const EndpointCredentialRemove = (raw: RawClient["server.credential"]) => (input: CredentialRemoveInput) =>
   preserveEffect<CredentialRemoveOutput>()(
-    raw["credential.remove"]({ params: { credentialID: input["credentialID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["credential.remove"]({ params: { credentialID: input["credentialID"] } })),
   )
 
 const adaptGroupCredential = (raw: RawClient["server.credential"]) => ({
@@ -1457,15 +1512,22 @@ const adaptGroupCredential = (raw: RawClient["server.credential"]) => ({
 
 const EndpointProjectList = (raw: RawClient["server.project"]) => (input?: ProjectListInput) =>
   preserveEffect<ProjectListOutput>()(
-    raw["project.list"]({ query: { archived: input?.["archived"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["project.list"]({ query: { archived: input?.["archived"] } })),
   )
 
 const EndpointProjectUpdate = (raw: RawClient["server.project"]) => (input: ProjectUpdateInput) =>
   preserveEffect<ProjectUpdateOutput>()(
-    raw["project.update"]({
-      params: { projectID: input["projectID"] },
-      payload: { canonical: input["canonical"], name: input["name"], icon: input["icon"], commands: input["commands"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["project.update"]({
+        params: { projectID: input["projectID"] },
+        payload: {
+          canonical: input["canonical"],
+          name: input["name"],
+          icon: input["icon"],
+          commands: input["commands"],
+        },
+      }),
+    ),
   )
 
 const adaptGroupProject = (raw: RawClient["server.project"]) => ({
@@ -1474,82 +1536,77 @@ const adaptGroupProject = (raw: RawClient["server.project"]) => ({
 })
 
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
-  preserveEffect<FormListOutput>()(
-    raw["form.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<FormListOutput>()(mapClientFailure(raw["form.list"]({ query: { location: input?.["location"] } })))
 
 const adaptGroupForm = (raw: RawClient["server.form"]) => ({ list: EndpointFormList(raw) })
 
 const EndpointPermissionRequestList = (raw: RawClient["server.permission"]) => (input?: PermissionRequestListInput) =>
   preserveEffect<PermissionRequestListOutput>()(
-    raw["permission.request.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["permission.request.list"]({ query: { location: input?.["location"] } })),
   )
 
 const EndpointPermissionSavedList = (raw: RawClient["server.permission"]) => (input?: PermissionSavedListInput) =>
   preserveEffect<PermissionSavedListOutput>()(
-    raw["permission.saved.list"]({ query: { projectID: input?.["projectID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["permission.saved.list"]({ query: { projectID: input?.["projectID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointPermissionSavedUpdate = (raw: RawClient["server.permission"]) => (input: PermissionSavedUpdateInput) =>
   preserveEffect<PermissionSavedUpdateOutput>()(
-    raw["permission.saved.update"]({
-      params: { id: input["id"] },
-      payload: { action: input["action"], resource: input["resource"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["permission.saved.update"]({
+        params: { id: input["id"] },
+        payload: { action: input["action"], resource: input["resource"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointPermissionSavedRemove = (raw: RawClient["server.permission"]) => (input: PermissionSavedRemoveInput) =>
   preserveEffect<PermissionSavedRemoveOutput>()(
-    raw["permission.saved.remove"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["permission.saved.remove"]({ params: { id: input["id"] } })),
   )
 
 const EndpointPermissionCreate = (raw: RawClient["server.permission"]) => (input: PermissionCreateInput) =>
   preserveEffect<PermissionCreateOutput>()(
-    raw["session.permission.create"]({
-      params: { sessionID: input["sessionID"] },
-      payload: {
-        id: input["id"],
-        action: input["action"],
-        resources: input["resources"],
-        save: input["save"],
-        metadata: input["metadata"],
-        source: input["source"],
-        agent: input["agent"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.permission.create"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          id: input["id"],
+          action: input["action"],
+          resources: input["resources"],
+          save: input["save"],
+          metadata: input["metadata"],
+          source: input["source"],
+          agent: input["agent"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointPermissionList = (raw: RawClient["server.permission"]) => (input: PermissionListInput) =>
   preserveEffect<PermissionListOutput>()(
-    raw["session.permission.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
+    mapClientFailure(raw["session.permission.list"]({ params: { sessionID: input["sessionID"] } })).pipe(
       Effect.map((value) => value.data),
     ),
   )
 
 const EndpointPermissionGet = (raw: RawClient["server.permission"]) => (input: PermissionGetInput) =>
   preserveEffect<PermissionGetOutput>()(
-    raw["session.permission.get"]({ params: { sessionID: input["sessionID"], requestID: input["requestID"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["session.permission.get"]({ params: { sessionID: input["sessionID"], requestID: input["requestID"] } }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointPermissionReply = (raw: RawClient["server.permission"]) => (input: PermissionReplyInput) =>
   preserveEffect<PermissionReplyOutput>()(
-    raw["session.permission.reply"]({
-      params: { sessionID: input["sessionID"], requestID: input["requestID"] },
-      payload: { decision: input["decision"], message: input["message"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["session.permission.reply"]({
+        params: { sessionID: input["sessionID"], requestID: input["requestID"] },
+        payload: { decision: input["decision"], message: input["message"] },
+      }),
+    ),
   )
 
 const adaptGroupPermission = (raw: RawClient["server.permission"]) => ({
@@ -1567,32 +1624,28 @@ const adaptGroupPermission = (raw: RawClient["server.permission"]) => ({
 
 const EndpointFileList = (raw: RawClient["server.fs"]) => (input?: FileListInput) =>
   preserveEffect<FileListOutput>()(
-    raw["fs.list"]({ query: { location: input?.["location"], path: input?.["path"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["fs.list"]({ query: { location: input?.["location"], path: input?.["path"] } })),
   )
 
 const EndpointFileFind = (raw: RawClient["server.fs"]) => (input: FileFindInput) =>
   preserveEffect<FileFindOutput>()(
-    raw["fs.find"]({
-      query: { location: input["location"], query: input["query"], type: input["type"], limit: input["limit"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["fs.find"]({
+        query: { location: input["location"], query: input["query"], type: input["type"], limit: input["limit"] },
+      }),
+    ),
   )
 
 const adaptGroupFile = (raw: RawClient["server.fs"]) => ({ list: EndpointFileList(raw), find: EndpointFileFind(raw) })
 
 const EndpointExperimentalFileWatch = (raw: RawClient["server.fs"]) => (input: ExperimentalFileWatchInput) =>
   preserveEffect<ExperimentalFileWatchOutput>()(
-    raw["fs.watch"]({ query: { location: input["location"] }, payload: { path: input["path"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["fs.watch"]({ query: { location: input["location"] }, payload: { path: input["path"] } })),
   )
 
 const EndpointExperimentalFileUnwatch = (raw: RawClient["server.fs"]) => (input: ExperimentalFileUnwatchInput) =>
   preserveEffect<ExperimentalFileUnwatchOutput>()(
-    raw["fs.unwatch"]({ query: { location: input["location"] }, payload: { path: input["path"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["fs.unwatch"]({ query: { location: input["location"] }, payload: { path: input["path"] } })),
   )
 
 const adaptGroupExperimentalFile = (raw: RawClient["server.fs"]) => ({
@@ -1602,25 +1655,25 @@ const adaptGroupExperimentalFile = (raw: RawClient["server.fs"]) => ({
 
 const EndpointCommandList = (raw: RawClient["server.command"]) => (input?: CommandListInput) =>
   preserveEffect<CommandListOutput>()(
-    raw["command.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["command.list"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupCommand = (raw: RawClient["server.command"]) => ({ list: EndpointCommandList(raw) })
 
 const EndpointSkillList = (raw: RawClient["server.skill"]) => (input?: SkillListInput) =>
-  preserveEffect<SkillListOutput>()(
-    raw["skill.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<SkillListOutput>()(mapClientFailure(raw["skill.list"]({ query: { location: input?.["location"] } })))
 
 const adaptGroupSkill = (raw: RawClient["server.skill"]) => ({ list: EndpointSkillList(raw) })
 
 const EndpointRpcCall = (raw: RawClient["server.rpc"]) => (input: RpcCallInput) =>
   preserveEffect<RpcCallOutput>()(
-    raw["rpc.call"]({
-      params: { rpcID: input["rpcID"], method: input["method"] },
-      query: { location: input["location"] },
-      payload: { input: input["input"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["rpc.call"]({
+        params: { rpcID: input["rpcID"], method: input["method"] },
+        query: { location: input["location"] },
+        payload: { input: input["input"] },
+      }),
+    ),
   )
 
 const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall(raw) })
@@ -1628,8 +1681,7 @@ const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall
 const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
   preserveStream<EventSubscribeOutput>()(
     Stream.unwrap(
-      raw["event.subscribe"]({ query: { types: input?.["types"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["event.subscribe"]({ query: { types: input?.["types"] } })).pipe(
         Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
       ),
     ),
@@ -1638,54 +1690,54 @@ const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: Even
 const adaptGroupEvent = (raw: RawClient["server.event"]) => ({ subscribe: EndpointEventSubscribe(raw) })
 
 const EndpointPtyList = (raw: RawClient["server.pty"]) => (input?: PtyListInput) =>
-  preserveEffect<PtyListOutput>()(
-    raw["pty.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<PtyListOutput>()(mapClientFailure(raw["pty.list"]({ query: { location: input?.["location"] } })))
 
 const EndpointPtyCreate = (raw: RawClient["server.pty"]) => (input?: PtyCreateInput) =>
   preserveEffect<PtyCreateOutput>()(
-    raw["pty.create"]({
-      query: { location: input?.["location"] },
-      payload: {
-        command: input?.["command"],
-        args: input?.["args"],
-        cwd: input?.["cwd"],
-        title: input?.["title"],
-        env: input?.["env"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["pty.create"]({
+        query: { location: input?.["location"] },
+        payload: {
+          command: input?.["command"],
+          args: input?.["args"],
+          cwd: input?.["cwd"],
+          title: input?.["title"],
+          env: input?.["env"],
+        },
+      }),
+    ),
   )
 
 const EndpointPtyGet = (raw: RawClient["server.pty"]) => (input: PtyGetInput) =>
   preserveEffect<PtyGetOutput>()(
-    raw["pty.get"]({ params: { ptyID: input["ptyID"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["pty.get"]({ params: { ptyID: input["ptyID"] }, query: { location: input["location"] } })),
   )
 
 const EndpointPtyUpdate = (raw: RawClient["server.pty"]) => (input: PtyUpdateInput) =>
   preserveEffect<PtyUpdateOutput>()(
-    raw["pty.update"]({
-      params: { ptyID: input["ptyID"] },
-      query: { location: input["location"] },
-      payload: { title: input["title"], size: input["size"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["pty.update"]({
+        params: { ptyID: input["ptyID"] },
+        query: { location: input["location"] },
+        payload: { title: input["title"], size: input["size"] },
+      }),
+    ),
   )
 
 const EndpointPtyRemove = (raw: RawClient["server.pty"]) => (input: PtyRemoveInput) =>
   preserveEffect<PtyRemoveOutput>()(
-    raw["pty.remove"]({ params: { ptyID: input["ptyID"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["pty.remove"]({ params: { ptyID: input["ptyID"] }, query: { location: input["location"] } })),
   )
 
 const EndpointPtyConnectToken = (raw: RawClient["server.pty"]) => (input: PtyConnectTokenInput) =>
   preserveEffect<PtyConnectTokenOutput>()(
-    raw["pty.connectToken"]({
-      params: { ptyID: input["ptyID"] },
-      query: { location: input["location"] },
-      headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["pty.connectToken"]({
+        params: { ptyID: input["ptyID"] },
+        query: { location: input["location"] },
+        headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+      }),
+    ),
   )
 
 const adaptGroupPty = (raw: RawClient["server.pty"]) => ({
@@ -1700,17 +1752,15 @@ const adaptGroupPty = (raw: RawClient["server.pty"]) => ({
 const EndpointExperimentalPersistentPtyRead =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyReadInput) =>
     preserveEffect<ExperimentalPersistentPtyReadOutput>()(
-      raw["persistentPty.read"]({ params: { sessionID: input["sessionID"] }, query: { lines: input["lines"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["persistentPty.read"]({ params: { sessionID: input["sessionID"] }, query: { lines: input["lines"] } }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPersistentPtyList =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyListInput) =>
     preserveEffect<ExperimentalPersistentPtyListOutput>()(
-      raw["persistentPty.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["persistentPty.list"]({ params: { sessionID: input["sessionID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1718,37 +1768,31 @@ const EndpointExperimentalPersistentPtyList =
 const EndpointExperimentalPersistentPtyCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyCreateInput) =>
     preserveEffect<ExperimentalPersistentPtyCreateOutput>()(
-      raw["persistentPty.create"]({
-        params: { sessionID: input["sessionID"] },
-        payload: {
-          command: input["command"],
-          args: input["args"],
-          cwd: input["cwd"],
-          title: input["title"],
-          env: input["env"],
-          size: input["size"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["persistentPty.create"]({
+          params: { sessionID: input["sessionID"] },
+          payload: {
+            command: input["command"],
+            args: input["args"],
+            cwd: input["cwd"],
+            title: input["title"],
+            env: input["env"],
+            size: input["size"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPersistentPtyShutdown = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalPersistentPtyShutdownOutput>()(
-    raw["persistentPty.shutdown"]({}).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ExperimentalPersistentPtyShutdownOutput>()(mapClientFailure(raw["persistentPty.shutdown"]({})))
 
 const EndpointExperimentalPersistentPtyHandoff = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalPersistentPtyHandoffOutput>()(
-    raw["persistentPty.handoff"]({}).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ExperimentalPersistentPtyHandoffOutput>()(mapClientFailure(raw["persistentPty.handoff"]({})))
 
 const EndpointExperimentalPersistentPtyGet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyGetInput) =>
     preserveEffect<ExperimentalPersistentPtyGetOutput>()(
-      raw["persistentPty.get"]({ params: { ptyID: input["ptyID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["persistentPty.get"]({ params: { ptyID: input["ptyID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1756,20 +1800,18 @@ const EndpointExperimentalPersistentPtyGet =
 const EndpointExperimentalPersistentPtyUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyUpdateInput) =>
     preserveEffect<ExperimentalPersistentPtyUpdateOutput>()(
-      raw["persistentPty.update"]({
-        params: { ptyID: input["ptyID"] },
-        payload: { attachmentID: input["attachmentID"], size: input["size"], title: input["title"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["persistentPty.update"]({
+          params: { ptyID: input["ptyID"] },
+          payload: { attachmentID: input["attachmentID"], size: input["size"], title: input["title"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPersistentPtySnapshot =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtySnapshotInput) =>
     preserveEffect<ExperimentalPersistentPtySnapshotOutput>()(
-      raw["persistentPty.snapshot"]({ params: { ptyID: input["ptyID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["persistentPty.snapshot"]({ params: { ptyID: input["ptyID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1777,31 +1819,32 @@ const EndpointExperimentalPersistentPtySnapshot =
 const EndpointExperimentalPersistentPtyRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyRemoveInput) =>
     preserveEffect<ExperimentalPersistentPtyRemoveOutput>()(
-      raw["persistentPty.remove"]({ params: { ptyID: input["ptyID"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["persistentPty.remove"]({ params: { ptyID: input["ptyID"] } })),
     )
 
 const EndpointExperimentalPersistentPtyConnectToken =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPersistentPtyConnectTokenInput) =>
     preserveEffect<ExperimentalPersistentPtyConnectTokenOutput>()(
-      raw["persistentPty.connectToken"]({
-        params: { ptyID: input["ptyID"] },
-        headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["persistentPty.connectToken"]({
+          params: { ptyID: input["ptyID"] },
+          headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalBlobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalBlobListInput) =>
   preserveEffect<ExperimentalBlobListOutput>()(
-    raw["blob.list"]({
-      query: {
-        sessionID: input?.["sessionID"],
-        mime: input?.["mime"],
-        limit: input?.["limit"],
-        cursor: input?.["cursor"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["blob.list"]({
+        query: {
+          sessionID: input?.["sessionID"],
+          mime: input?.["mime"],
+          limit: input?.["limit"],
+          cursor: input?.["cursor"],
+        },
+      }),
+    ),
   )
 
 type ExperimentalBlobCreateRequest = Parameters<RawClient["server.experimental"]["blob.create"]>[0] & {
@@ -1810,84 +1853,76 @@ type ExperimentalBlobCreateRequest = Parameters<RawClient["server.experimental"]
 const EndpointExperimentalBlobCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalBlobCreateInput) =>
     preserveEffect<ExperimentalBlobCreateOutput>()(
-      raw["blob.create"]({
-        query: { name: input["name"], sessionID: input["sessionID"] },
-        payload: input["payload"],
-      } as ExperimentalBlobCreateRequest).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["blob.create"]({
+          query: { name: input["name"], sessionID: input["sessionID"] },
+          payload: input["payload"],
+        } as ExperimentalBlobCreateRequest),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalBlobGet = (raw: RawClient["server.experimental"]) => (input: ExperimentalBlobGetInput) =>
   preserveEffect<ExperimentalBlobGetOutput>()(
-    raw["blob.get"]({ params: { blobID: input["blobID"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["blob.get"]({ params: { blobID: input["blobID"] } })).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalBlobContent =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalBlobContentInput) =>
     preserveEffect<ExperimentalBlobContentOutput>()(
-      raw["blob.content"]({ params: { blobID: input["blobID"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["blob.content"]({ params: { blobID: input["blobID"] } })),
     )
 
 const EndpointExperimentalBlobUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalBlobUpdateInput) =>
     preserveEffect<ExperimentalBlobUpdateOutput>()(
-      raw["blob.update"]({
-        params: { blobID: input["blobID"] },
-        payload: { name: input["name"], metadata: input["metadata"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["blob.update"]({
+          params: { blobID: input["blobID"] },
+          payload: { name: input["name"], metadata: input["metadata"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalBlobRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalBlobRemoveInput) =>
     preserveEffect<ExperimentalBlobRemoveOutput>()(
-      raw["blob.remove"]({ params: { blobID: input["blobID"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["blob.remove"]({ params: { blobID: input["blobID"] } })),
     )
 
 const EndpointExperimentalBrowserTunnel = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalBrowserTunnelOutput>()(raw["browser.tunnel"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<ExperimentalBrowserTunnelOutput>()(mapClientFailure(raw["browser.tunnel"]({})))
 
 const EndpointExperimentalAutomationCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationCreateInput) =>
     preserveEffect<ExperimentalAutomationCreateOutput>()(
-      raw["automation.create"]({
-        payload: {
-          sessionID: input["sessionID"],
-          directory: input["directory"],
-          name: input["name"],
-          trigger: input["trigger"],
-          action: input["action"],
-          expires: input["expires"],
-          timeout: input["timeout"],
-          state: input["state"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["automation.create"]({
+          payload: {
+            sessionID: input["sessionID"],
+            directory: input["directory"],
+            name: input["name"],
+            trigger: input["trigger"],
+            action: input["action"],
+            expires: input["expires"],
+            timeout: input["timeout"],
+            state: input["state"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalAutomationList =
   (raw: RawClient["server.experimental"]) => (input?: ExperimentalAutomationListInput) =>
     preserveEffect<ExperimentalAutomationListOutput>()(
-      raw["automation.list"]({ query: { sessionID: input?.["sessionID"], directory: input?.["directory"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["automation.list"]({ query: { sessionID: input?.["sessionID"], directory: input?.["directory"] } }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalAutomationGet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationGetInput) =>
     preserveEffect<ExperimentalAutomationGetOutput>()(
-      raw["automation.get"]({ params: { automationID: input["automationID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["automation.get"]({ params: { automationID: input["automationID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1895,27 +1930,25 @@ const EndpointExperimentalAutomationGet =
 const EndpointExperimentalAutomationUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationUpdateInput) =>
     preserveEffect<ExperimentalAutomationUpdateOutput>()(
-      raw["automation.update"]({
-        params: { automationID: input["automationID"] },
-        payload: {
-          name: input["name"],
-          trigger: input["trigger"],
-          action: input["action"],
-          expires: input["expires"],
-          timeout: input["timeout"],
-          state: input["state"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["automation.update"]({
+          params: { automationID: input["automationID"] },
+          payload: {
+            name: input["name"],
+            trigger: input["trigger"],
+            action: input["action"],
+            expires: input["expires"],
+            timeout: input["timeout"],
+            state: input["state"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalAutomationPause =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationPauseInput) =>
     preserveEffect<ExperimentalAutomationPauseOutput>()(
-      raw["automation.pause"]({ params: { automationID: input["automationID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["automation.pause"]({ params: { automationID: input["automationID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1923,8 +1956,7 @@ const EndpointExperimentalAutomationPause =
 const EndpointExperimentalAutomationResume =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationResumeInput) =>
     preserveEffect<ExperimentalAutomationResumeOutput>()(
-      raw["automation.resume"]({ params: { automationID: input["automationID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["automation.resume"]({ params: { automationID: input["automationID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1932,8 +1964,7 @@ const EndpointExperimentalAutomationResume =
 const EndpointExperimentalAutomationRun =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationRunInput) =>
     preserveEffect<ExperimentalAutomationRunOutput>()(
-      raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["automation.run"]({ params: { automationID: input["automationID"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -1941,156 +1972,155 @@ const EndpointExperimentalAutomationRun =
 const EndpointExperimentalAutomationDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationDeleteInput) =>
     preserveEffect<ExperimentalAutomationDeleteOutput>()(
-      raw["automation.delete"]({ params: { automationID: input["automationID"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      mapClientFailure(raw["automation.delete"]({ params: { automationID: input["automationID"] } })),
     )
 
 const EndpointExperimentalArtifactsProviders =
   (raw: RawClient["server.experimental"]) => (input?: ExperimentalArtifactsProvidersInput) =>
     preserveEffect<ExperimentalArtifactsProvidersOutput>()(
-      raw["artifacts.providers"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["artifacts.providers"]({ query: { location: input?.["location"] } })),
     )
 
 const EndpointExperimentalArtifactsList =
   (raw: RawClient["server.experimental"]) => (input?: ExperimentalArtifactsListInput) =>
     preserveEffect<ExperimentalArtifactsListOutput>()(
-      raw["artifacts.list"]({
-        query: { location: input?.["location"], sessionID: input?.["sessionID"], provider: input?.["provider"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["artifacts.list"]({
+          query: { location: input?.["location"], sessionID: input?.["sessionID"], provider: input?.["provider"] },
+        }),
+      ),
     )
 
 const EndpointExperimentalArtifactsCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsCreateInput) =>
     preserveEffect<ExperimentalArtifactsCreateOutput>()(
-      raw["artifacts.create"]({
-        query: { location: input["location"] },
-        payload: {
-          title: input["title"],
-          files: input["files"],
-          entry: input["entry"],
-          provider: input["provider"],
-          visibility: input["visibility"],
-          sessionID: input["sessionID"],
-        },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["artifacts.create"]({
+          query: { location: input["location"] },
+          payload: {
+            title: input["title"],
+            files: input["files"],
+            entry: input["entry"],
+            provider: input["provider"],
+            visibility: input["visibility"],
+            sessionID: input["sessionID"],
+          },
+        }),
+      ),
     )
 
 const EndpointExperimentalArtifactsGet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsGetInput) =>
     preserveEffect<ExperimentalArtifactsGetOutput>()(
-      raw["artifacts.get"]({
-        params: { artifactID: input["artifactID"] },
-        query: { location: input["location"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["artifacts.get"]({ params: { artifactID: input["artifactID"] }, query: { location: input["location"] } }),
+      ),
     )
 
 const EndpointExperimentalArtifactsUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsUpdateInput) =>
     preserveEffect<ExperimentalArtifactsUpdateOutput>()(
-      raw["artifacts.update"]({
-        params: { artifactID: input["artifactID"] },
-        query: { location: input["location"] },
-        payload: { title: input["title"], files: input["files"], entry: input["entry"], sessionID: input["sessionID"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["artifacts.update"]({
+          params: { artifactID: input["artifactID"] },
+          query: { location: input["location"] },
+          payload: {
+            title: input["title"],
+            files: input["files"],
+            entry: input["entry"],
+            sessionID: input["sessionID"],
+          },
+        }),
+      ),
     )
 
 const EndpointExperimentalArtifactsDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDeleteInput) =>
     preserveEffect<ExperimentalArtifactsDeleteOutput>()(
-      raw["artifacts.delete"]({
-        params: { artifactID: input["artifactID"] },
-        query: { location: input["location"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["artifacts.delete"]({
+          params: { artifactID: input["artifactID"] },
+          query: { location: input["location"] },
+        }),
+      ),
     )
 
 const EndpointExperimentalSecretList =
   (raw: RawClient["server.experimental"]) => (input?: ExperimentalSecretListInput) =>
     preserveEffect<ExperimentalSecretListOutput>()(
-      raw["secret.list"]({ query: { projectID: input?.["projectID"], scope: input?.["scope"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["secret.list"]({ query: { projectID: input?.["projectID"], scope: input?.["scope"] } }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalSecretSet = (raw: RawClient["server.experimental"]) => (input: ExperimentalSecretSetInput) =>
   preserveEffect<ExperimentalSecretSetOutput>()(
-    raw["secret.set"]({
-      payload: { name: input["name"], value: input["value"], scope: input["scope"], projectID: input["projectID"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["secret.set"]({
+        payload: { name: input["name"], value: input["value"], scope: input["scope"], projectID: input["projectID"] },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalSecretRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalSecretRemoveInput) =>
     preserveEffect<ExperimentalSecretRemoveOutput>()(
-      raw["secret.remove"]({
-        query: { name: input["name"], scope: input["scope"], projectID: input["projectID"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["secret.remove"]({ query: { name: input["name"], scope: input["scope"], projectID: input["projectID"] } }),
+      ),
     )
 
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
-    raw["job.list"]({
-      query: {
-        sessionID: input?.["sessionID"],
-        kind: input?.["kind"],
-        status: input?.["status"],
-        descendants: input?.["descendants"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(
+      raw["job.list"]({
+        query: {
+          sessionID: input?.["sessionID"],
+          kind: input?.["kind"],
+          status: input?.["status"],
+          descendants: input?.["descendants"],
+        },
+      }),
+    ).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalJobCancel = (raw: RawClient["server.experimental"]) => (input: ExperimentalJobCancelInput) =>
-  preserveEffect<ExperimentalJobCancelOutput>()(
-    raw["job.cancel"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ExperimentalJobCancelOutput>()(mapClientFailure(raw["job.cancel"]({ params: { id: input["id"] } })))
 
 const EndpointExperimentalMachineList = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalMachineListOutput>()(
-    raw["machine.list"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["machine.list"]({})).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalMachineAdd =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineAddInput) =>
     preserveEffect<ExperimentalMachineAddOutput>()(
-      raw["machine.add"]({ payload: { name: input["name"], reach: input["reach"], replace: input["replace"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["machine.add"]({ payload: { name: input["name"], reach: input["reach"], replace: input["replace"] } }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalMachineRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineRemoveInput) =>
     preserveEffect<ExperimentalMachineRemoveOutput>()(
-      raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["machine.remove"]({ params: { name: input["name"] } })),
     )
 
 const EndpointExperimentalMachineUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineUpdateInput) =>
     preserveEffect<ExperimentalMachineUpdateOutput>()(
-      raw["machine.update"]({
-        params: { name: input["name"] },
-        payload: { version: input["version"], mode: input["mode"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["machine.update"]({
+          params: { name: input["name"] },
+          payload: { version: input["version"], mode: input["mode"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalMachineFileTicket =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileTicketInput) =>
     preserveEffect<ExperimentalMachineFileTicketOutput>()(
-      raw["machine.file.ticket"]({ query: { path: input["path"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["machine.file.ticket"]({ query: { path: input["path"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -2098,108 +2128,97 @@ const EndpointExperimentalMachineFileTicket =
 const EndpointExperimentalMachineFileRead =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileReadInput) =>
     preserveEffect<ExperimentalMachineFileReadOutput>()(
-      raw["machine.file.read"]({ query: { path: input["path"], ticket: input["ticket"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      mapClientFailure(raw["machine.file.read"]({ query: { path: input["path"], ticket: input["ticket"] } })),
     )
 
 const EndpointExperimentalMachineFileList =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileListInput) =>
     preserveEffect<ExperimentalMachineFileListOutput>()(
-      raw["machine.file.list"]({ query: { path: input["path"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["machine.file.list"]({ query: { path: input["path"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
 
 const EndpointExperimentalPushGet = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalPushGetOutput>()(
-    raw["push.get"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    mapClientFailure(raw["push.get"]({})).pipe(Effect.map((value) => value.data)),
   )
 
 const EndpointExperimentalPushDeviceRegister =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushDeviceRegisterInput) =>
     preserveEffect<ExperimentalPushDeviceRegisterOutput>()(
-      raw["push.device.register"]({
-        params: { deviceID: input["deviceID"] },
-        payload: {
-          callbackURL: input["callbackURL"],
-          expiresAt: input["expiresAt"],
-          publicKey: input["publicKey"],
-          platform: input["platform"],
-          name: input["name"],
-          settings: input["settings"],
-        },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["push.device.register"]({
+          params: { deviceID: input["deviceID"] },
+          payload: {
+            callbackURL: input["callbackURL"],
+            expiresAt: input["expiresAt"],
+            publicKey: input["publicKey"],
+            platform: input["platform"],
+            name: input["name"],
+            settings: input["settings"],
+          },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPushDeviceRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushDeviceRemoveInput) =>
     preserveEffect<ExperimentalPushDeviceRemoveOutput>()(
-      raw["push.device.remove"]({ params: { deviceID: input["deviceID"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["push.device.remove"]({ params: { deviceID: input["deviceID"] } })),
     )
 
 const EndpointExperimentalPushDeviceUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushDeviceUpdateInput) =>
     preserveEffect<ExperimentalPushDeviceUpdateOutput>()(
-      raw["push.device.update"]({
-        params: { deviceID: input["deviceID"] },
-        payload: { paused: input["paused"], settings: input["settings"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["push.device.update"]({
+          params: { deviceID: input["deviceID"] },
+          payload: { paused: input["paused"], settings: input["settings"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPushDeviceSessionSet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushDeviceSessionSetInput) =>
     preserveEffect<ExperimentalPushDeviceSessionSetOutput>()(
-      raw["push.device.session.set"]({
-        params: { deviceID: input["deviceID"], sessionID: input["sessionID"] },
-        payload: { level: input["level"], until: input["until"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["push.device.session.set"]({
+          params: { deviceID: input["deviceID"], sessionID: input["sessionID"] },
+          payload: { level: input["level"], until: input["until"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPushDeviceSessionRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushDeviceSessionRemoveInput) =>
     preserveEffect<ExperimentalPushDeviceSessionRemoveOutput>()(
-      raw["push.device.session.remove"]({
-        params: { deviceID: input["deviceID"], sessionID: input["sessionID"] },
-      }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(
+        raw["push.device.session.remove"]({ params: { deviceID: input["deviceID"], sessionID: input["sessionID"] } }),
+      ),
     )
 
 const EndpointExperimentalPushSessionSet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushSessionSetInput) =>
     preserveEffect<ExperimentalPushSessionSetOutput>()(
-      raw["push.session.set"]({
-        params: { sessionID: input["sessionID"] },
-        payload: { level: input["level"], until: input["until"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
+      mapClientFailure(
+        raw["push.session.set"]({
+          params: { sessionID: input["sessionID"] },
+          payload: { level: input["level"], until: input["until"] },
+        }),
+      ).pipe(Effect.map((value) => value.data)),
     )
 
 const EndpointExperimentalPushSessionRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushSessionRemoveInput) =>
     preserveEffect<ExperimentalPushSessionRemoveOutput>()(
-      raw["push.session.remove"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["push.session.remove"]({ params: { sessionID: input["sessionID"] } })),
     )
 
 const EndpointExperimentalPushSettingsSet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPushSettingsSetInput) =>
     preserveEffect<ExperimentalPushSettingsSetOutput>()(
-      raw["push.settings.set"]({ payload: { paused: input["paused"], until: input["until"] } }).pipe(
-        Effect.mapError(mapClientError),
+      mapClientFailure(raw["push.settings.set"]({ payload: { paused: input["paused"], until: input["until"] } })).pipe(
         Effect.map((value) => value.data),
       ),
     )
@@ -2207,32 +2226,28 @@ const EndpointExperimentalPushSettingsSet =
 const EndpointExperimentalSpaceWrite =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalSpaceWriteInput) =>
     preserveEffect<ExperimentalSpaceWriteOutput>()(
-      raw["space.write"]({ payload: { changes: input["changes"] } }).pipe(Effect.mapError(mapClientError)),
+      mapClientFailure(raw["space.write"]({ payload: { changes: input["changes"] } })),
     )
 
 const EndpointExperimentalSpaceSync = (raw: RawClient["server.experimental"]) => (input: ExperimentalSpaceSyncInput) =>
   preserveEffect<ExperimentalSpaceSyncOutput>()(
-    raw["space.sync"]({ payload: { spaces: input["spaces"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["space.sync"]({ payload: { spaces: input["spaces"] } })),
   )
 
 const EndpointExperimentalSpaceSubscribe =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalSpaceSubscribeInput) =>
     preserveEffect<ExperimentalSpaceSubscribeOutput>()(
-      raw["space.subscribe"]({ payload: { stream: input["stream"], spaces: input["spaces"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      mapClientFailure(raw["space.subscribe"]({ payload: { stream: input["stream"], spaces: input["spaces"] } })),
     )
 
 const EndpointExperimentalSpaceUnsubscribe =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalSpaceUnsubscribeInput) =>
     preserveEffect<ExperimentalSpaceUnsubscribeOutput>()(
-      raw["space.unsubscribe"]({ payload: { stream: input["stream"], spaces: input["spaces"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      mapClientFailure(raw["space.unsubscribe"]({ payload: { stream: input["stream"], spaces: input["spaces"] } })),
     )
 
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<ExperimentalSpaceResetOutput>()(mapClientFailure(raw["space.reset"]({})))
 
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
@@ -2315,38 +2330,41 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>
-  preserveEffect<ShellListOutput>()(
-    raw["shell.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ShellListOutput>()(mapClientFailure(raw["shell.list"]({ query: { location: input?.["location"] } })))
 
 const EndpointShellCreate = (raw: RawClient["server.shell"]) => (input: ShellCreateInput) =>
   preserveEffect<ShellCreateOutput>()(
-    raw["shell.create"]({
-      query: { location: input["location"] },
-      payload: { command: input["command"], cwd: input["cwd"], timeout: input["timeout"], metadata: input["metadata"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["shell.create"]({
+        query: { location: input["location"] },
+        payload: {
+          command: input["command"],
+          cwd: input["cwd"],
+          timeout: input["timeout"],
+          metadata: input["metadata"],
+        },
+      }),
+    ),
   )
 
 const EndpointShellGet = (raw: RawClient["server.shell"]) => (input: ShellGetInput) =>
   preserveEffect<ShellGetOutput>()(
-    raw["shell.get"]({ params: { id: input["id"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["shell.get"]({ params: { id: input["id"] }, query: { location: input["location"] } })),
   )
 
 const EndpointShellOutput = (raw: RawClient["server.shell"]) => (input: ShellOutputInput) =>
   preserveEffect<ShellOutputOutput>()(
-    raw["shell.output"]({
-      params: { id: input["id"] },
-      query: { location: input["location"], cursor: input["cursor"], limit: input["limit"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["shell.output"]({
+        params: { id: input["id"] },
+        query: { location: input["location"], cursor: input["cursor"], limit: input["limit"] },
+      }),
+    ),
   )
 
 const EndpointShellRemove = (raw: RawClient["server.shell"]) => (input: ShellRemoveInput) =>
   preserveEffect<ShellRemoveOutput>()(
-    raw["shell.remove"]({ params: { id: input["id"] }, query: { location: input["location"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["shell.remove"]({ params: { id: input["id"] }, query: { location: input["location"] } })),
   )
 
 const adaptGroupShell = (raw: RawClient["server.shell"]) => ({
@@ -2359,39 +2377,43 @@ const adaptGroupShell = (raw: RawClient["server.shell"]) => ({
 
 const EndpointReferenceList = (raw: RawClient["server.reference"]) => (input?: ReferenceListInput) =>
   preserveEffect<ReferenceListOutput>()(
-    raw["reference.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["reference.list"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupReference = (raw: RawClient["server.reference"]) => ({ list: EndpointReferenceList(raw) })
 
 const EndpointWorktreeList = (raw: RawClient["server.worktree"]) => (input: WorktreeListInput) =>
   preserveEffect<WorktreeListOutput>()(
-    raw["worktree.list"]({ query: { projectID: input["projectID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["worktree.list"]({ query: { projectID: input["projectID"] } })),
   )
 
 const EndpointWorktreeCreate = (raw: RawClient["server.worktree"]) => (input: WorktreeCreateInput) =>
   preserveEffect<WorktreeCreateOutput>()(
-    raw["worktree.create"]({
-      payload: {
-        projectID: input["projectID"],
-        from: input["from"],
-        branch: input["branch"],
-        directory: input["directory"],
-        name: input["name"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["worktree.create"]({
+        payload: {
+          projectID: input["projectID"],
+          from: input["from"],
+          branch: input["branch"],
+          directory: input["directory"],
+          name: input["name"],
+        },
+      }),
+    ),
   )
 
 const EndpointWorktreeRemove = (raw: RawClient["server.worktree"]) => (input: WorktreeRemoveInput) =>
   preserveEffect<WorktreeRemoveOutput>()(
-    raw["worktree.remove"]({
-      payload: { projectID: input["projectID"], directory: input["directory"], force: input["force"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["worktree.remove"]({
+        payload: { projectID: input["projectID"], directory: input["directory"], force: input["force"] },
+      }),
+    ),
   )
 
 const EndpointWorktreeRefresh = (raw: RawClient["server.worktree"]) => (input: WorktreeRefreshInput) =>
   preserveEffect<WorktreeRefreshOutput>()(
-    raw["worktree.refresh"]({ payload: { projectID: input["projectID"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["worktree.refresh"]({ payload: { projectID: input["projectID"] } })),
   )
 
 const adaptGroupWorktree = (raw: RawClient["server.worktree"]) => ({
@@ -2403,44 +2425,40 @@ const adaptGroupWorktree = (raw: RawClient["server.worktree"]) => ({
 
 const EndpointVcsInit = (raw: RawClient["server.vcs"]) => (input?: VcsInitInput) =>
   preserveEffect<VcsInitOutput>()(
-    raw["vcs.init"]({ query: { location: input?.["location"], provider: input?.["provider"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    mapClientFailure(raw["vcs.init"]({ query: { location: input?.["location"], provider: input?.["provider"] } })),
   )
 
 const EndpointVcsGet = (raw: RawClient["server.vcs"]) => (input?: VcsGetInput) =>
-  preserveEffect<VcsGetOutput>()(
-    raw["vcs.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<VcsGetOutput>()(mapClientFailure(raw["vcs.get"]({ query: { location: input?.["location"] } })))
 
 const EndpointVcsBase = (raw: RawClient["server.vcs"]) => (input?: VcsBaseInput) =>
-  preserveEffect<VcsBaseOutput>()(
-    raw["vcs.base"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<VcsBaseOutput>()(mapClientFailure(raw["vcs.base"]({ query: { location: input?.["location"] } })))
 
 const EndpointVcsStatus = (raw: RawClient["server.vcs"]) => (input?: VcsStatusInput) =>
-  preserveEffect<VcsStatusOutput>()(
-    raw["vcs.status"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<VcsStatusOutput>()(mapClientFailure(raw["vcs.status"]({ query: { location: input?.["location"] } })))
 
 const EndpointVcsBranchList = (raw: RawClient["server.vcs"]) => (input?: VcsBranchListInput) =>
   preserveEffect<VcsBranchListOutput>()(
-    raw["vcs.branch.list"]({
-      query: { location: input?.["location"], search: input?.["search"], limit: input?.["limit"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["vcs.branch.list"]({
+        query: { location: input?.["location"], search: input?.["search"], limit: input?.["limit"] },
+      }),
+    ),
   )
 
 const EndpointVcsDiff = (raw: RawClient["server.vcs"]) => (input: VcsDiffInput) =>
   preserveEffect<VcsDiffOutput>()(
-    raw["vcs.diff"]({
-      query: {
-        location: input["location"],
-        mode: input["mode"],
-        base: input["base"],
-        context: input["context"],
-        untracked: input["untracked"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["vcs.diff"]({
+        query: {
+          location: input["location"],
+          mode: input["mode"],
+          base: input["base"],
+          context: input["context"],
+          untracked: input["untracked"],
+        },
+      }),
+    ),
   )
 
 const adaptGroupVcs = (raw: RawClient["server.vcs"]) => ({
@@ -2454,15 +2472,15 @@ const adaptGroupVcs = (raw: RawClient["server.vcs"]) => ({
 
 const EndpointDebugHeapDump = (raw: RawClient["server.debug"]) => (input?: DebugHeapDumpInput) =>
   preserveEffect<DebugHeapDumpOutput>()(
-    raw["debug.heapDump"]({ query: { directory: input?.["directory"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["debug.heapDump"]({ query: { directory: input?.["directory"] } })),
   )
 
 const EndpointDebugLocationList = (raw: RawClient["server.debug"]) => () =>
-  preserveEffect<DebugLocationListOutput>()(raw["debug.location"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<DebugLocationListOutput>()(mapClientFailure(raw["debug.location"]({})))
 
 const EndpointDebugLocationEvict = (raw: RawClient["server.debug"]) => (input?: DebugLocationEvictInput) =>
   preserveEffect<DebugLocationEvictOutput>()(
-    raw["debug.location.evict"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["debug.location.evict"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupDebug = (raw: RawClient["server.debug"]) => ({
@@ -2471,9 +2489,7 @@ const adaptGroupDebug = (raw: RawClient["server.debug"]) => ({
 })
 
 const EndpointExperimentalMigrationV1Status = (raw: RawClient["server.migration"]) => () =>
-  preserveEffect<ExperimentalMigrationV1StatusOutput>()(
-    raw["migration.v1.status"]({}).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ExperimentalMigrationV1StatusOutput>()(mapClientFailure(raw["migration.v1.status"]({})))
 
 const adaptGroupExperimentalMigration = (raw: RawClient["server.migration"]) => ({
   v1: { status: EndpointExperimentalMigrationV1Status(raw) },
@@ -2481,15 +2497,17 @@ const adaptGroupExperimentalMigration = (raw: RawClient["server.migration"]) => 
 
 const EndpointWebsearchProviders = (raw: RawClient["server.websearch"]) => (input?: WebsearchProvidersInput) =>
   preserveEffect<WebsearchProvidersOutput>()(
-    raw["websearch.providers"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["websearch.providers"]({ query: { location: input?.["location"] } })),
   )
 
 const EndpointWebsearchQuery = (raw: RawClient["server.websearch"]) => (input: WebsearchQueryInput) =>
   preserveEffect<WebsearchQueryOutput>()(
-    raw["websearch.query"]({
-      query: { location: input["location"] },
-      payload: { query: input["query"], providerID: input["providerID"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["websearch.query"]({
+        query: { location: input["location"] },
+        payload: { query: input["query"], providerID: input["providerID"] },
+      }),
+    ),
   )
 
 const adaptGroupWebsearch = (raw: RawClient["server.websearch"]) => ({
@@ -2499,7 +2517,7 @@ const adaptGroupWebsearch = (raw: RawClient["server.websearch"]) => ({
 
 const EndpointExperimentalUsageLimits = (raw: RawClient["server.usage"]) => (input?: ExperimentalUsageLimitsInput) =>
   preserveEffect<ExperimentalUsageLimitsOutput>()(
-    raw["usage.limits"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["usage.limits"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupExperimentalUsage = (raw: RawClient["server.usage"]) => ({
@@ -2508,18 +2526,16 @@ const adaptGroupExperimentalUsage = (raw: RawClient["server.usage"]) => ({
 
 const EndpointExperimentalFlagGet = (raw: RawClient["server.flag"]) => (input?: ExperimentalFlagGetInput) =>
   preserveEffect<ExperimentalFlagGetOutput>()(
-    raw["experimental.flag.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(raw["experimental.flag.get"]({ query: { location: input?.["location"] } })),
   )
 
 const adaptGroupExperimentalFlag = (raw: RawClient["server.flag"]) => ({ get: EndpointExperimentalFlagGet(raw) })
 
 const EndpointConfigGet = (raw: RawClient["server.config"]) => (input?: ConfigGetInput) =>
-  preserveEffect<ConfigGetOutput>()(
-    raw["config.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
+  preserveEffect<ConfigGetOutput>()(mapClientFailure(raw["config.get"]({ query: { location: input?.["location"] } })))
 
 const EndpointConfigShells = (raw: RawClient["server.config"]) => () =>
-  preserveEffect<ConfigShellsOutput>()(raw["config.shells"]({}).pipe(Effect.mapError(mapClientError)))
+  preserveEffect<ConfigShellsOutput>()(mapClientFailure(raw["config.shells"]({})))
 
 const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
   get: EndpointConfigGet(raw),
@@ -2528,9 +2544,11 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
-    raw["config.update"]({
-      payload: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    mapClientFailure(
+      raw["config.update"]({
+        payload: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+      }),
+    ),
   )
 
 const adaptGroupExperimentalConfig = (raw: RawClient["server.config"]) => ({

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { UnknownError } from "@opencode/protocol/errors"
 import { Context, DateTime, Effect, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import {
@@ -348,6 +349,48 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
   expect(logged[0]?.type === "session.model.selected" && logged[0].created).toBe(1_717_171_717_000)
   expect(logged.at(-1)).toEqual(synced)
   expect(result.message).toEqual(expect.objectContaining({ id: "msg_model", type: "model-switched" }))
+})
+
+test("undeclared 5xx UnknownError bodies surface the server error", async () => {
+  const body = { _tag: "UnknownError", message: "Storage is full", ref: "err_1234abcd" }
+  const httpClient = HttpClient.make((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status: 500 }))),
+  )
+  const error = await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
+    return yield* client.session
+      .prompt({
+        sessionID: Session.ID.make("ses_test"),
+        text: "Hello",
+        resume: false,
+      })
+      .pipe(Effect.flip)
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(error).toBeInstanceOf(UnknownError)
+  expect(error).toMatchObject(body)
+})
+
+test("undeclared non-UnknownError failures remain ClientError", async () => {
+  for (const response of [
+    () => Response.json({ message: "boom" }, { status: 500 }),
+    () => new Response("", { status: 500 }),
+    () => new Response("<html>", { status: 500, headers: { "content-type": "text/html" } }),
+  ]) {
+    const httpClient = HttpClient.make((request) => Effect.succeed(HttpClientResponse.fromWeb(request, response())))
+    const error = await Effect.gen(function* () {
+      const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
+      return yield* client.session
+        .prompt({
+          sessionID: Session.ID.make("ses_test"),
+          text: "Hello",
+          resume: false,
+        })
+        .pipe(Effect.flip)
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+    expect(error._tag).toBe("ClientError")
+  }
 })
 
 test("session.log retains the typed SessionNotFoundError", async () => {

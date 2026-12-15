@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use opencode_util::busy;
+use opencode_util::storage;
 use serde_json::Value;
 
 use crate::jsonc;
@@ -21,7 +22,7 @@ pub enum Error {
     TooLarge(usize, usize),
     #[error(transparent)]
     Lock(#[from] lock::Error),
-    #[error(transparent)]
+    #[error("{}", storage::format_io_error(.0))]
     Io(#[from] io::Error),
 }
 
@@ -155,6 +156,14 @@ pub fn write_text_atomic(file: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_full_disk_error_shows_the_storage_hint() {
+        let error = Error::Io(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(error.to_string(), storage::STORAGE_FULL_HINT);
+        let lock = Error::Lock(lock::Error::Io(io::Error::from(io::ErrorKind::StorageFull)));
+        assert_eq!(lock.to_string(), storage::STORAGE_FULL_HINT);
+    }
 
     #[test]
     fn load_update_and_reject_bad_keys() {

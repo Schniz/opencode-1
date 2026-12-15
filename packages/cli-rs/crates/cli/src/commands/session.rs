@@ -1,5 +1,5 @@
 use opencode_util::path::Flavor;
-use opencode_util::{bail, err, error, json_object, time::Zone};
+use opencode_util::{bail, err, error, json_object, storage, time::Zone};
 use std::io::{IsTerminal, Write};
 use std::process::{Command, Stdio};
 
@@ -290,8 +290,11 @@ fn cwd() -> error::Result<String> {
 // `errorMessage`: a declared error's message, else the `ClientError` message (`reason: detail`).
 fn message(error: &error::Error) -> String {
     match error.downcast_ref::<ApiError>().and_then(ApiError::declared) {
-        Some(declared) => declared.message.clone().unwrap_or_default(),
-        None => format!("{error:#}"),
+        Some(declared) => declared
+            .message
+            .as_deref()
+            .map_or_else(String::new, |message| storage::format_message(message).into_owned()),
+        None => storage::format_message(&format!("{error:#}")).into_owned(),
     }
 }
 

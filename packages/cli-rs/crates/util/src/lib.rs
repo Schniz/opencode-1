@@ -12,6 +12,7 @@ pub mod mime;
 pub mod page;
 pub mod path;
 pub mod rng;
+pub mod storage;
 pub mod temp;
 pub mod text_boundary;
 pub mod time;

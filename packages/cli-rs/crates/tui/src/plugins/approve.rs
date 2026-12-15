@@ -2,6 +2,7 @@
 
 use opencode_plugin::loader::approval::{Artifact, Decision};
 use opencode_tui_ui::confirm::{ConfirmProps, confirm};
+use opencode_util::storage;
 
 use crate::prelude::*;
 
@@ -10,7 +11,7 @@ pub(super) fn ask(tui: &Tui, target: &str, back: impl Fn() + 'static) {
     let Some((held, unsaved)) = super::host::held(tui, target) else { return };
     let artifact = match held {
         Ok(artifact) => artifact,
-        Err(error) => return tui.toasts.error(format!("This plugin cannot be approved: {error}")),
+        Err(error) => return tui.toasts.error(with_action("This plugin cannot be approved", &error)),
     };
     let decide = |decision: Decision| -> Rc<dyn Fn()> {
         let (weak, target, artifact) = (tui.weak(), target.to_owned(), artifact.clone());
@@ -25,7 +26,7 @@ pub(super) fn ask(tui: &Tui, target: &str, back: impl Fn() + 'static) {
                         Variant::Warning,
                         "The plugin changed while you were asked, so nothing was saved. Review the new build.",
                     )),
-                    Err(error) => tui.toasts.error(format!("The decision was not saved: {error}")),
+                    Err(error) => tui.toasts.error(with_action("The decision was not saved", &error)),
                 });
             }));
         })
@@ -47,6 +48,14 @@ pub(super) fn ask(tui: &Tui, target: &str, back: impl Fn() + 'static) {
     }));
     let options = DialogOptions::new(DialogSize::Medium).key(super::host::APPROVAL);
     tui.dialogs.replace(move |cx| confirm(cx, props.clone()), Some(closed), options);
+}
+
+fn with_action(action: &str, error: &str) -> String {
+    let message = storage::format_message(error);
+    if message == storage::STORAGE_FULL_HINT {
+        return message.into_owned();
+    }
+    format!("{action}: {message}")
 }
 
 /// Describe the plugin directory's real path, the hash of its files, and whether the decision can be saved.
@@ -74,6 +83,12 @@ fn question(target: &str, artifact: &Artifact, unsaved: Option<&str>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_full_errors_show_the_hint() {
+        assert_eq!(with_action("The decision was not saved", storage::STORAGE_FULL_HINT), storage::STORAGE_FULL_HINT);
+        assert_eq!(with_action("The decision was not saved", "disk"), "The decision was not saved: disk");
+    }
 
     #[test]
     fn the_question_names_the_files_and_says_what_is_not_saved() {

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use opencode_util::busy;
+use opencode_util::storage;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
@@ -44,7 +45,7 @@ pub enum Error {
     Timeout(String),
     #[error("{0}")]
     Compromised(&'static str),
-    #[error(transparent)]
+    #[error("{}", storage::format_io_error(.0))]
     Io(#[from] io::Error),
 }
 
@@ -326,6 +327,13 @@ mod tests {
             base_delay: Duration::from_millis(10),
             max_delay: Duration::from_millis(50),
         }
+    }
+
+    #[test]
+    fn a_full_disk_error_shows_the_storage_hint() {
+        let error = Error::Io(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(error.to_string(), storage::STORAGE_FULL_HINT);
+        assert_eq!(Error::Timeout("k".to_owned()).to_string(), "Timed out waiting for lock: k");
     }
 
     // The owner's heartbeat refreshes a lock it holds past the stale time. The beat is waited for, not raced: a contender

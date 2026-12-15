@@ -1,5 +1,6 @@
 //! Transport failures and declared server errors.
 
+use opencode_util::storage;
 use serde_json::Value;
 
 pub use opencode_api_types::TaggedError;
@@ -55,18 +56,22 @@ impl Error {
     /// has none, as the TS client's `Error` gets `undefined`), else the `ClientError` text.
     pub fn error_message(&self) -> String {
         match self.declared() {
-            Some(declared) => declared.message.clone().unwrap_or_default(),
-            None => self.to_string(),
+            Some(declared) => declared
+                .message
+                .as_deref()
+                .map_or_else(String::new, |message| storage::format_message(message).into_owned()),
+            None => storage::format_message(&self.to_string()).into_owned(),
         }
     }
 
     /// What the TUI's `errorMessage` shows: a declared error's message, else its tag, else the error.
     pub fn tui_message(&self) -> String {
         match self.declared() {
-            Some(declared) => {
-                declared.message.clone().or_else(|| declared.tag.clone()).unwrap_or_else(|| self.to_string())
-            }
-            None => self.to_string(),
+            Some(declared) => match declared.message.as_deref().or(declared.tag.as_deref()) {
+                Some(message) => storage::format_message(message).into_owned(),
+                None => storage::format_message(&self.to_string()).into_owned(),
+            },
+            None => storage::format_message(&self.to_string()).into_owned(),
         }
     }
 }
@@ -124,9 +129,9 @@ impl DeclaredError {
 impl std::fmt::Display for DeclaredError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (&self.tag, &self.message) {
-            (Some(tag), Some(message)) => write!(f, "{tag}: {message}"),
+            (Some(tag), Some(message)) => write!(f, "{tag}: {}", storage::format_message(message)),
             (Some(tag), None) => f.write_str(tag),
-            (None, Some(message)) => f.write_str(message),
+            (None, Some(message)) => f.write_str(&storage::format_message(message)),
             (None, None) => write!(f, "declared error {}", self.status),
         }
     }

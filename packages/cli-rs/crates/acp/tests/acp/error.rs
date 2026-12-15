@@ -3,6 +3,35 @@ use serde_json::json;
 use crate::wire::{Server, WireOptions, delivered, events, start_session, text_delta};
 
 #[test]
+fn maps_unknown_storage_full_errors_to_a_safe_service_failure() {
+    let error = opencode_api::error::Error::Declared(Box::new(opencode_api::error::DeclaredError::new(
+        500,
+        json!({ "_tag": "UnknownError", "message": "Storage is full" }),
+    )));
+    let opencode_acp::error::Failure::ServiceFailure {
+        safe_message, service, error_name, status, retry_after_ms, ..
+    } = opencode_acp::client::classify(&error)
+    else {
+        panic!("not a service failure");
+    };
+    assert_eq!(safe_message, opencode_util::storage::STORAGE_FULL_HINT);
+    assert_eq!(service, None);
+    assert_eq!(error_name.as_deref(), Some("UnknownError"));
+    assert_eq!(status, None);
+    assert_eq!(retry_after_ms, None);
+
+    let plain = opencode_api::error::Error::Declared(Box::new(opencode_api::error::DeclaredError::new(
+        500,
+        json!({ "_tag": "UnknownError", "message": "Unexpected server error. Check server logs for details." }),
+    )));
+    assert!(matches!(
+        opencode_acp::client::classify(&plain),
+        opencode_acp::error::Failure::ServiceFailure { safe_message, .. }
+            if safe_message == "Unexpected server error. Check server logs for details."
+    ));
+}
+
+#[test]
 fn wraps_unknown_defects_without_leaking_raw_details() {
     let error = opencode_acp::error::Failure::Defect {
         name: Some("Error".to_owned()),
